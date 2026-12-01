@@ -22,6 +22,17 @@ if command -v systemctl >/dev/null 2>&1 && [ -f /etc/systemd/system/honkloom.ser
 	systemctl daemon-reload
 fi
 
+if [ -f /usr/share/honkloom/.bundled-core ]; then
+	if command -v systemctl >/dev/null 2>&1; then
+		systemctl disable --now honk >/dev/null 2>&1 || true
+		rm -f /etc/systemd/system/honk.service
+		systemctl daemon-reload
+	fi
+	rm -f /usr/bin/honk-core
+	rm -rf /usr/share/licenses/honk-core
+fi
+rm -rf /usr/share/honkloom
+
 rm -f /usr/bin/honkloom
 
 echo "HonkLoom 已卸载（保留 /etc/honkloom 与 /etc/honk 数据目录，如需彻底清理请手动删除）。"

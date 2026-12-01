@@ -1,0 +1,28 @@
+{
+  "core": {
+    "repo": "kenzok8/openwrt-honk",
+    "upstream": "https://github.com/daeuniverse/honk",
+    "commit": "f7415d0ac505e330cf22bda562719d396e6b9a26",
+    "tag": "source-46124989576",
+    "license": "AGPL-3.0-only",
+    "assets": {
+      "amd64": {
+        "name": "honk-core-f7415d0ac505e330cf22bda562719d396e6b9a26-x86_64.tar.gz",
+        "sha256": "4993f719bddfcb4974168101b0ce6276b47d6245e382bdbcd49b27b6b77eb852"
+      },
+      "arm64": {
+        "name": "honk-core-f7415d0ac505e330cf22bda562719d396e6b9a26-aarch64.tar.gz",
+        "sha256": "03dc59e590f55a5758b7e4af900e2bf3ef3e2f3146aa93bba6c63c448750c584"
+      }
+    }
+  },
+  "geo": {
+    "repo": "Loyalsoldier/v2ray-rules-dat",
+    "tag": "202611302204",
+    "license": "GPL-3.0",
+    "assets": {
+      "geoip.dat": "9dc8e7de8db8300ce27b606f4a30632265713d2f33bcc568c0d2c44c825c8687",
+      "geosite.dat": "a7e6e8ff119ac19cc364cb1709083a9f821f5582992f83eee57a011278d61364"
+    }
+  }
+}

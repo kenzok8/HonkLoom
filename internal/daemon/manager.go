@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"honkloom/internal/compiler"
@@ -50,12 +51,15 @@ type Manager struct {
 	mu          sync.Mutex
 	coreBin     string
 	configPath  string
+	assetDir    string
 	mockMode    bool
 	running     bool
 	mode        string
 	startedAt   time.Time
 	lastApplied string
 	cmd         *exec.Cmd
+	childDone   chan struct{}
+	coreLog     chan LogEntry
 	logs        []LogEntry
 	clashListen string
 	clashSecret string
@@ -74,10 +78,17 @@ func NewManager(coreBin, configPath string, forceMock bool) *Manager {
 	m := &Manager{
 		coreBin:    coreBin,
 		configPath: configPath,
+		assetDir:   "/usr/share/v2ray",
 		mockMode:   isMock,
 		mode:       "rule",
 		logs:       make([]LogEntry, 0, 200),
+		coreLog:    make(chan LogEntry, 256),
 	}
+	go func() {
+		for e := range m.coreLog {
+			m.AppendLog(e.Level, e.Source, e.Message)
+		}
+	}()
 	if isMock {
 		m.running = true
 		m.startedAt = time.Now()
@@ -88,6 +99,16 @@ func NewManager(coreBin, configPath string, forceMock bool) *Manager {
 		m.AppendLog("info", "panel", fmt.Sprintf("HonkLoom 控制面就绪（核心: %s, 配置: %s）", coreBin, configPath))
 	}
 	return m
+}
+
+// SetAssetDir points honk-core at geoip.dat / geosite.dat.
+func (m *Manager) SetAssetDir(dir string) {
+	if dir = strings.TrimSpace(dir); dir == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.assetDir = dir
 }
 
 func (m *Manager) SetClashEndpoint(listen, secret string) {
@@ -123,6 +144,9 @@ func (m *Manager) Status() RuntimeStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if !m.mockMode {
+		m.running = m.coreActive()
+	}
 	var up int64
 	if m.running && !m.startedAt.IsZero() {
 		up = int64(time.Since(m.startedAt).Seconds())
@@ -188,7 +212,7 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 	if !m.mockMode {
 		if _, err := exec.LookPath(m.coreBin); err == nil {
 			cmd := exec.Command(m.coreBin, "config", "validate", "--config", tmpCfg)
-			cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET=/usr/share/v2ray")
+			cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET="+m.assetDir)
 			if raw, err := cmd.CombinedOutput(); err != nil {
 				m.AppendLog("error", "compiler", "配置校验失败: "+strings.TrimSpace(string(raw)))
 				return fmt.Errorf("honk-core 语法校验失败: %s", strings.TrimSpace(string(raw)))
@@ -253,13 +277,115 @@ func (m *Manager) runServiceCmd(action string) error {
 		}
 		return nil
 	}
-	if _, err := exec.LookPath("systemctl"); err == nil {
+	if hasSystemdUnit() {
 		if out, err := exec.Command("systemctl", action, "honk").CombinedOutput(); err != nil {
 			return fmt.Errorf("systemctl %s honk failed: %s", action, strings.TrimSpace(string(out)))
 		}
 		return nil
 	}
-	return fmt.Errorf("未检测到 /etc/init.d/honk 或 systemd honk 服务")
+	// No service manager (containers, bare hosts): supervise honk-core ourselves.
+	if action == "start" {
+		return m.startChild()
+	}
+	m.stopChild()
+	return nil
+}
+
+func hasSystemdUnit() bool {
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return false
+	}
+	for _, dir := range []string{"/etc/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"} {
+		if _, err := os.Stat(filepath.Join(dir, "honk.service")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// coreActive reports the real core state; caller holds m.mu.
+func (m *Manager) coreActive() bool {
+	if _, err := os.Stat("/etc/init.d/honk"); err == nil {
+		return exec.Command("/etc/init.d/honk", "running").Run() == nil
+	}
+	if hasSystemdUnit() {
+		return exec.Command("systemctl", "is-active", "--quiet", "honk").Run() == nil
+	}
+	return m.cmd != nil
+}
+
+type logWriter struct {
+	m      *Manager
+	level  string
+	buffer []byte
+}
+
+// Write never takes m.mu: stopChild waits for exit while holding it.
+func (w *logWriter) Write(p []byte) (int, error) {
+	w.buffer = append(w.buffer, p...)
+	for {
+		i := bytes.IndexByte(w.buffer, '\n')
+		if i < 0 {
+			break
+		}
+		if line := strings.TrimSpace(string(w.buffer[:i])); line != "" {
+			select {
+			case w.m.coreLog <- LogEntry{Time: time.Now().Format("15:04:05"), Level: w.level, Source: "core", Message: line}:
+			default:
+			}
+		}
+		w.buffer = w.buffer[i+1:]
+	}
+	return len(p), nil
+}
+
+// startChild runs honk-core directly; caller holds m.mu.
+func (m *Manager) startChild() error {
+	if m.cmd != nil {
+		return nil
+	}
+	cmd := exec.Command(m.coreBin, "--config", m.configPath, "--disable-timestamp")
+	cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET="+m.assetDir)
+	cmd.Stdout = &logWriter{m: m, level: "info"}
+	cmd.Stderr = &logWriter{m: m, level: "warn"}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("启动 honk-core 失败: %w", err)
+	}
+	done := make(chan struct{})
+	m.cmd = cmd
+	m.childDone = done
+	go func() {
+		err := cmd.Wait()
+		close(done)
+		m.mu.Lock()
+		if m.cmd == cmd {
+			m.cmd = nil
+			m.childDone = nil
+			m.running = false
+		}
+		m.mu.Unlock()
+		if err != nil {
+			m.AppendLog("warn", "core", "honk-core 已退出: "+err.Error())
+		}
+	}()
+	return nil
+}
+
+// stopChild terminates the supervised core; caller holds m.mu.
+func (m *Manager) stopChild() {
+	cmd, done := m.cmd, m.childDone
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	m.cmd = nil
+	m.childDone = nil
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+	}
 }
 
 // SwitchMode changes runtime routing mode (rule / global / direct) via Clash API without restarting core.

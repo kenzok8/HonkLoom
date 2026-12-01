@@ -1,0 +1,18 @@
+[Unit]
+Description=Honk eBPF transparent proxy core
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/honk/config.dae
+
+[Service]
+Type=simple
+Environment=DAE_LOCATION_ASSET=/usr/share/honkloom/geo
+ExecStartPre=/usr/bin/honk-core config validate --config /etc/honk/config.dae
+ExecStart=/usr/bin/honk-core --config /etc/honk/config.dae --disable-timestamp
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

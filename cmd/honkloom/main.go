@@ -21,6 +21,7 @@ func main() {
 	dataDir := flag.String("data", "/etc/honkloom", "Persistent state directory")
 	configPath := flag.String("config", "/etc/honk/config.dae", "Target honk config.dae path")
 	coreBin := flag.String("core", "/usr/bin/honk-core", "Path to honk-core binary")
+	assetDir := flag.String("assets", "/usr/share/v2ray", "Geo asset directory for honk-core")
 	mock := flag.Bool("mock", false, "Run in local preview mock mode")
 	showVer := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
@@ -38,6 +39,7 @@ func main() {
 	}
 
 	mgr := daemon.NewManager(*coreBin, *configPath, *mock)
+	mgr.SetAssetDir(*assetDir)
 	statePath := filepath.Join(*dataDir, "state.json")
 	srv, err := api.NewServer(statePath, *coreBin, port, *mock, mgr, honkloom.WebFS)
 	if err != nil {
