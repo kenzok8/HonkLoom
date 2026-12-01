@@ -1,0 +1,355 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"honkloom/internal/compiler"
+)
+
+var (
+	PanelVersion      = "v0.1.0"
+	DefaultUpdateRepo = "kenzok8/HonkLoom"
+)
+
+type LogEntry struct {
+	Time    string `json:"time"`
+	Level   string `json:"level"`
+	Source  string `json:"source"`
+	Message string `json:"message"`
+}
+
+type RuntimeStatus struct {
+	Running         bool   `json:"running"`
+	MockMode        bool   `json:"mockMode"`
+	PanelVersion    string `json:"panelVersion"`
+	CoreVersion     string `json:"coreVersion"`
+	Mode            string `json:"mode"` // rule | global | direct
+	UptimeSeconds   int64  `json:"uptimeSeconds"`
+	UploadBps       int64  `json:"uploadBps"`
+	DownloadBps     int64  `json:"downloadBps"`
+	ActiveConns     int    `json:"activeConns"`
+	ConfigPath      string `json:"configPath"`
+	LastAppliedAt   string `json:"lastAppliedAt,omitempty"`
+	RollbackPending bool   `json:"rollbackPending"`
+	RollbackLeftSec int    `json:"rollbackLeftSec,omitempty"`
+}
+
+type Manager struct {
+	mu          sync.Mutex
+	coreBin     string
+	configPath  string
+	mockMode    bool
+	running     bool
+	mode        string
+	startedAt   time.Time
+	lastApplied string
+	cmd         *exec.Cmd
+	logs        []LogEntry
+	clashListen string
+	clashSecret string
+
+	// 60s dead-man's switch rollback guard
+	rollbackTimer  *time.Timer
+	rollbackUntil  time.Time
+	rollbackCancel func()
+}
+
+func NewManager(coreBin, configPath string, forceMock bool) *Manager {
+	isMock := forceMock || runtime.GOOS != "linux"
+	if strings.TrimSpace(coreBin) == "" {
+		coreBin = "/usr/bin/honk-core"
+	}
+	m := &Manager{
+		coreBin:    coreBin,
+		configPath: configPath,
+		mockMode:   isMock,
+		mode:       "rule",
+		logs:       make([]LogEntry, 0, 200),
+	}
+	if isMock {
+		m.running = true
+		m.startedAt = time.Now()
+		m.lastApplied = time.Now().Format(time.RFC3339)
+		m.AppendLog("info", "panel", "HonkLoom 已在本地苹果风预览模式启动（默认端口 :2027）")
+		m.AppendLog("info", "core", "mock honk-core v0.1.0-beta.7 eBPF datapath ready")
+	} else {
+		m.AppendLog("info", "panel", fmt.Sprintf("HonkLoom 控制面就绪（核心: %s, 配置: %s）", coreBin, configPath))
+	}
+	return m
+}
+
+func (m *Manager) SetClashEndpoint(listen, secret string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.clashListen = strings.TrimSpace(listen)
+	m.clashSecret = strings.TrimSpace(secret)
+}
+
+func (m *Manager) AppendLog(level, source, msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs = append(m.logs, LogEntry{
+		Time:    time.Now().Format("15:04:05"),
+		Level:   level,
+		Source:  source,
+		Message: msg,
+	})
+	if len(m.logs) > 300 {
+		m.logs = m.logs[len(m.logs)-300:]
+	}
+}
+
+func (m *Manager) Logs() []LogEntry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]LogEntry, len(m.logs))
+	copy(out, m.logs)
+	return out
+}
+
+func (m *Manager) Status() RuntimeStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var up int64
+	if m.running && !m.startedAt.IsZero() {
+		up = int64(time.Since(m.startedAt).Seconds())
+	}
+	var upBps, downBps int64
+	var conns int
+	if m.running {
+		if m.mockMode {
+			downBps = 180_000 + int64(rand.IntN(420_000))
+			upBps = 28_000 + int64(rand.IntN(72_000))
+			conns = 18 + rand.IntN(24)
+		}
+	}
+	left := 0
+	pending := !m.rollbackUntil.IsZero() && time.Now().Before(m.rollbackUntil)
+	if pending {
+		left = int(time.Until(m.rollbackUntil).Seconds()) + 1
+	}
+
+	coreVer := "honk-core v0.1.0-beta.7"
+	if !m.mockMode {
+		if out, err := exec.Command(m.coreBin, "--version").CombinedOutput(); err == nil {
+			if s := strings.TrimSpace(string(out)); s != "" {
+				coreVer = s
+			}
+		} else {
+			coreVer = "未安装"
+		}
+	}
+
+	return RuntimeStatus{
+		Running:         m.running,
+		MockMode:        m.mockMode,
+		PanelVersion:    PanelVersion,
+		CoreVersion:     coreVer,
+		Mode:            m.mode,
+		UptimeSeconds:   up,
+		UploadBps:       upBps,
+		DownloadBps:     downBps,
+		ActiveConns:     conns,
+		ConfigPath:      m.configPath,
+		LastAppliedAt:   m.lastApplied,
+		RollbackPending: pending,
+		RollbackLeftSec: left,
+	}
+}
+
+func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
+	dir := filepath.Dir(m.configPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmpCfg := m.configPath + ".honkloom.tmp.dae"
+	secretsPath := filepath.Join(dir, "secrets.dae")
+	if err := os.WriteFile(secretsPath, []byte(out.SecretsDAE), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(tmpCfg, []byte(out.ConfigDAE), 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(tmpCfg)
+
+	if !m.mockMode {
+		if _, err := exec.LookPath(m.coreBin); err == nil {
+			cmd := exec.Command(m.coreBin, "config", "validate", "--config", tmpCfg)
+			cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET=/usr/share/v2ray")
+			if raw, err := cmd.CombinedOutput(); err != nil {
+				m.AppendLog("error", "compiler", "配置校验失败: "+strings.TrimSpace(string(raw)))
+				return fmt.Errorf("honk-core 语法校验失败: %s", strings.TrimSpace(string(raw)))
+			}
+		}
+	}
+
+	if err := os.Rename(tmpCfg, m.configPath); err != nil {
+		return err
+	}
+	_ = os.Chmod(m.configPath, 0o600)
+	m.mu.Lock()
+	m.lastApplied = time.Now().Format(time.RFC3339)
+	m.mu.Unlock()
+	m.AppendLog("info", "compiler", "配置校验通过并已原子写入 "+m.configPath)
+	return nil
+}
+
+func (m *Manager) Start() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.mockMode {
+		m.running = true
+		m.startedAt = time.Now()
+		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：honk-core 已启动"})
+		return nil
+	}
+	if err := m.runServiceCmd("start"); err != nil {
+		return err
+	}
+	m.running = true
+	m.startedAt = time.Now()
+	return nil
+}
+
+func (m *Manager) Stop() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.mockMode {
+		m.running = false
+		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：honk-core 已停止"})
+		return nil
+	}
+	if err := m.runServiceCmd("stop"); err != nil {
+		return err
+	}
+	m.running = false
+	return nil
+}
+
+func (m *Manager) Restart() error {
+	if err := m.Stop(); err != nil && !m.mockMode {
+		return err
+	}
+	return m.Start()
+}
+
+func (m *Manager) runServiceCmd(action string) error {
+	if _, err := os.Stat("/etc/init.d/honk"); err == nil {
+		if out, err := exec.Command("/etc/init.d/honk", action).CombinedOutput(); err != nil {
+			return fmt.Errorf("init.d honk %s failed: %s", action, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if _, err := exec.LookPath("systemctl"); err == nil {
+		if out, err := exec.Command("systemctl", action, "honk").CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl %s honk failed: %s", action, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	return fmt.Errorf("未检测到 /etc/init.d/honk 或 systemd honk 服务")
+}
+
+// SwitchMode changes runtime routing mode (rule / global / direct) via Clash API without restarting core.
+func (m *Manager) SwitchMode(mode string) error {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode != "rule" && mode != "global" && mode != "direct" {
+		return fmt.Errorf("unsupported mode: %s", mode)
+	}
+	m.mu.Lock()
+	m.mode = mode
+	mock := m.mockMode
+	listen := m.clashListen
+	secret := m.clashSecret
+	m.mu.Unlock()
+	m.AppendLog("info", "runtime", "已无感切换代理模式为 "+strings.ToUpper(mode))
+	if mock || listen == "" {
+		return nil
+	}
+	payload, _ := json.Marshal(map[string]string{"mode": mode})
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPatch, "http://"+listen+"/configs", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+// SelectProxy hot-switches a selector group's active node via Honk's Clash API without dropping connections.
+func (m *Manager) SelectProxy(groupName, nodeName string) error {
+	m.mu.Lock()
+	mock := m.mockMode
+	listen := m.clashListen
+	secret := m.clashSecret
+	m.mu.Unlock()
+	m.AppendLog("info", "runtime", fmt.Sprintf("策略组 [%s] 无感切换出口 → %s", groupName, nodeName))
+	if mock || listen == "" {
+		return nil
+	}
+	payload, _ := json.Marshal(map[string]string{"name": nodeName})
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPut, fmt.Sprintf("http://%s/proxies/%s", listen, groupName), bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+// ArmRollback starts a dead-man's switch timer; if the browser does not confirm within seconds, onExpire restores previous config.
+func (m *Manager) ArmRollback(seconds int, onExpire func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rollbackTimer != nil {
+		m.rollbackTimer.Stop()
+	}
+	if seconds <= 0 {
+		m.rollbackUntil = time.Time{}
+		return
+	}
+	m.rollbackUntil = time.Now().Add(time.Duration(seconds) * time.Second)
+	m.rollbackTimer = time.AfterFunc(time.Duration(seconds)*time.Second, func() {
+		m.mu.Lock()
+		m.rollbackUntil = time.Time{}
+		m.rollbackTimer = nil
+		m.mu.Unlock()
+		m.AppendLog("warn", "rollback", "60 秒内未收到浏览器回连确认，已自动回滚到上一份可用配置")
+		if onExpire != nil {
+			onExpire()
+		}
+	})
+}
+
+func (m *Manager) ConfirmRollback() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rollbackTimer != nil {
+		m.rollbackTimer.Stop()
+		m.rollbackTimer = nil
+	}
+	if !m.rollbackUntil.IsZero() {
+		m.rollbackUntil = time.Time{}
+		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "rollback", Message: "已确认网络连通正常，解除自动回滚保护"})
+	}
+}

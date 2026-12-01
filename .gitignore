@@ -1,0 +1,11 @@
+dist/
+.runtime/
+.DS_Store
+*.log
+*.tmp
+.playwright-cli/
+.stitch/
+DESIGN.md
+__pycache__/
+*.pyc
+tests/

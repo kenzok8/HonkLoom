@@ -1,0 +1,10 @@
+{
+	"luci-app-honkloom": {
+		"description": "Grant access to HonkLoom panel launcher",
+		"read": {
+			"ubus": {
+				"service": [ "list" ]
+			}
+		}
+	}
+}

@@ -1,0 +1,244 @@
+package model
+
+import "time"
+
+// AppState is the single source of truth persisted at /etc/honkloom/state.json.
+type AppState struct {
+	Version       string         `json:"version"`
+	Revision      string         `json:"revision"`
+	UpdatedAt     string         `json:"updatedAt"`
+	Auth          AuthConfig     `json:"auth"`
+	Global        GlobalConfig   `json:"global"`
+	Subscriptions []Subscription `json:"subscriptions"`
+	Nodes         []Node         `json:"nodes"`
+	Groups        []Group        `json:"groups"`
+	DNS           DNSConfig      `json:"dns"`
+	Routing       RoutingConfig  `json:"routing"`
+	GeoData       GeoDataConfig  `json:"geoData"`
+	Snapshots     []Snapshot     `json:"snapshots"`
+}
+
+type AuthConfig struct {
+	Enabled      bool   `json:"enabled"`
+	Username     string `json:"username"`
+	PasswordHash string `json:"passwordHash,omitempty"`
+}
+
+type GlobalConfig struct {
+	WanInterface              string   `json:"wanInterface"`
+	LanInterfaces             []string `json:"lanInterfaces"`
+	DialMode                  string   `json:"dialMode"`
+	LogLevel                  string   `json:"logLevel"`
+	AllowInsecure             bool     `json:"allowInsecure"`
+	AutoConfigKernelParameter bool     `json:"autoConfigKernelParameter"`
+	DataDir                   string   `json:"dataDir"`
+	CheckInterval             string   `json:"checkInterval"`
+	TcpCheckURL               string   `json:"tcpCheckUrl"`
+	UdpCheckDNS               string   `json:"udpCheckDns"`
+	BootstrapResolver         string   `json:"bootstrapResolver"`
+	StoreSubscribe            bool     `json:"storeSubscribe"`
+	NfqueueEnable             bool     `json:"nfqueueEnable"`
+	NativeAPIEnabled          bool     `json:"nativeApiEnabled"`
+	NativeAPIListen           string   `json:"nativeApiListen"`
+	ClashAPIEnabled           bool     `json:"clashApiEnabled"`
+	ClashAPIListen            string   `json:"clashApiListen"`
+	ClashAPISecret            string   `json:"clashApiSecret,omitempty"`
+	DeadmanRollbackSeconds    int      `json:"deadmanRollbackSeconds"`
+}
+
+type Subscription struct {
+	ID                string `json:"id"`
+	Tag               string `json:"tag"`
+	Name              string `json:"name"`
+	URL               string `json:"url"`
+	UserAgent         string `json:"userAgent"`
+	Enabled           bool   `json:"enabled"`
+	AutoUpdateHours   int    `json:"autoUpdateHours"`
+	ExcludeKeywords   string `json:"excludeKeywords"`
+	NodeCount         int    `json:"nodeCount"`
+	SkippedInfo       int    `json:"skippedInfo"`
+	SkippedUnsupport  int    `json:"skippedUnsupported"`
+	UsedUploadBytes   int64  `json:"usedUploadBytes"`
+	UsedDownloadBytes int64  `json:"usedDownloadBytes"`
+	TotalTrafficBytes int64  `json:"totalTrafficBytes"`
+	ExpireUnix        int64  `json:"expireUnix"`
+	UpdatedAt         string `json:"updatedAt"`
+	LastError         string `json:"lastError,omitempty"`
+}
+
+type Node struct {
+	ID        string `json:"id"`
+	Tag       string `json:"tag"`
+	Name      string `json:"name"`
+	Protocol  string `json:"protocol"` // ss, vmess, vless, trojan, hysteria2, tuic, anytls, socks5, juicity
+	Address   string `json:"address"`
+	Port      int    `json:"port"`
+	URI       string `json:"uri"`
+	SubID     string `json:"subId,omitempty"`
+	SubTag    string `json:"subTag,omitempty"`
+	Region    string `json:"region"`
+	Enabled   bool   `json:"enabled"`
+	LatencyMs int    `json:"latencyMs"` // -1 untested, 0 timeout, >0 ms
+	Alive     bool   `json:"alive"`
+	UDPOnly   bool   `json:"udpOnly,omitempty"`
+	CheckedAt string `json:"checkedAt,omitempty"`
+}
+
+type GroupFilter struct {
+	SubIDs          []string `json:"subIds,omitempty"`
+	Regions         []string `json:"regions,omitempty"`
+	IncludeKeywords []string `json:"includeKeywords,omitempty"`
+	ExcludeKeywords []string `json:"excludeKeywords,omitempty"`
+	ManualNodeTags  []string `json:"manualNodeTags,omitempty"`
+}
+
+// Group maps cleanly to Honk group {} syntax.
+// Policies: score | urltest | selector | fallback | loadbalance.
+// Tolerance is a plain integer (ms) per Honk's config grammar.
+type Group struct {
+	ID           string      `json:"id"`
+	Name         string      `json:"name"`
+	Policy       string      `json:"policy"`
+	Tolerance    int         `json:"tolerance,omitempty"`
+	Final        string      `json:"final,omitempty"`
+	SelectedNode string      `json:"selectedNode,omitempty"`
+	Filter       GroupFilter `json:"filter"`
+}
+
+type DNSConfig struct {
+	ClientSubnet     string `json:"clientSubnet"`
+	DomesticUpstream string `json:"domesticUpstream"`
+	OverseasUpstream string `json:"overseasUpstream"`
+	LocalUpstream    string `json:"localUpstream"`
+}
+
+type CustomRule struct {
+	ID       string `json:"id"`
+	Enabled  bool   `json:"enabled"`
+	Match    string `json:"match"`    // domain, suffix, keyword, dip, pname, raw
+	Value    string `json:"value"`    // e.g. openai.com or full dae expression when raw
+	Outbound string `json:"outbound"` // group name, direct, direct(must), block
+	Note     string `json:"note,omitempty"`
+}
+
+type RoutingConfig struct {
+	PrivateDirect bool         `json:"privateDirect"`
+	ChinaDirect   bool         `json:"chinaDirect"`
+	BlockAds      bool         `json:"blockAds"`
+	AISplit       bool         `json:"aiSplit"`
+	AIGroup       string       `json:"aiGroup"`
+	MediaSplit    bool         `json:"mediaSplit"`
+	MediaGroup    string       `json:"mediaGroup"`
+	SteamDirect   bool         `json:"steamDirect"`
+	BlockQUIC     bool         `json:"blockQuic"`
+	Fallback      string       `json:"fallback"`
+	CustomRules   []CustomRule `json:"customRules"`
+}
+
+type GeoDataConfig struct {
+	Preset        string `json:"preset"` // loyalsoldier, v2fly, custom
+	GeoIPURL      string `json:"geoipUrl,omitempty"`
+	GeoSiteURL    string `json:"geositeUrl,omitempty"`
+	AutoUpdate    bool   `json:"autoUpdate"`
+	ScheduleMode  string `json:"scheduleMode"` // daily, weekly
+	ScheduleTime  string `json:"scheduleTime"` // HH:MM
+	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
+	LastStatus    string `json:"lastStatus,omitempty"`
+}
+
+type Snapshot struct {
+	ID        string `json:"id"`
+	CreatedAt string `json:"createdAt"`
+	Reason    string `json:"reason"`
+	ConfigDAE string `json:"configDae"`
+	NodeCount int    `json:"nodeCount"`
+}
+
+func DefaultState() AppState {
+	now := time.Now().UTC().Format(time.RFC3339)
+	return AppState{
+		Version:   "1",
+		Revision:  "rev-1",
+		UpdatedAt: now,
+		Auth: AuthConfig{
+			Enabled:  false,
+			Username: "admin",
+		},
+		Global: GlobalConfig{
+			WanInterface:              "auto",
+			LanInterfaces:             []string{"br-lan"},
+			DialMode:                  "domain",
+			LogLevel:                  "info",
+			AllowInsecure:             false,
+			AutoConfigKernelParameter: true,
+			DataDir:                   "/etc/honk",
+			CheckInterval:             "300s",
+			TcpCheckURL:               "https://www.gstatic.com/generate_204",
+			UdpCheckDNS:               "dns.google.com:53, 8.8.8.8",
+			BootstrapResolver:         "1.1.1.1:53",
+			StoreSubscribe:            true,
+			NfqueueEnable:             true,
+			NativeAPIEnabled:          true,
+			NativeAPIListen:           "127.0.0.1:9527",
+			ClashAPIEnabled:           true,
+			ClashAPIListen:            "127.0.0.1:9090",
+			DeadmanRollbackSeconds:    60,
+		},
+		Subscriptions: []Subscription{},
+		Nodes:         []Node{},
+		Groups: []Group{
+			{
+				ID:        "grp-proxy",
+				Name:      "proxy",
+				Policy:    "score",
+				Tolerance: 50,
+				Final:     "direct",
+			},
+			{
+				ID:        "grp-ai",
+				Name:      "ai_service",
+				Policy:    "urltest",
+				Tolerance: 50,
+				Filter: GroupFilter{
+					Regions:         []string{"US", "JP", "SG"},
+					ExcludeKeywords: []string{"香港", "HK"},
+				},
+			},
+			{
+				ID:        "grp-media",
+				Name:      "streaming",
+				Policy:    "urltest",
+				Tolerance: 50,
+				Filter: GroupFilter{
+					Regions: []string{"HK", "TW", "JP", "SG", "US"},
+				},
+			},
+		},
+		DNS: DNSConfig{
+			ClientSubnet:     "auto",
+			DomesticUpstream: "https://223.5.5.5/dns-query?tls_server_name=dns.alidns.com",
+			OverseasUpstream: "https://8.8.8.8/dns-query?tls_server_name=dns.google",
+			LocalUpstream:    "udp://127.0.0.1:53",
+		},
+		Routing: RoutingConfig{
+			PrivateDirect: true,
+			ChinaDirect:   true,
+			BlockAds:      false,
+			AISplit:       true,
+			AIGroup:       "ai_service",
+			MediaSplit:    true,
+			MediaGroup:    "streaming",
+			SteamDirect:   true,
+			BlockQUIC:     true,
+			Fallback:      "proxy",
+			CustomRules:   []CustomRule{},
+		},
+		GeoData: GeoDataConfig{
+			Preset:       "loyalsoldier",
+			AutoUpdate:   true,
+			ScheduleMode: "daily",
+			ScheduleTime: "04:00",
+		},
+		Snapshots: []Snapshot{},
+	}
+}

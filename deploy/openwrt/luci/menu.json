@@ -1,0 +1,13 @@
+{
+	"admin/services/honkloom": {
+		"title": "HonkLoom",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "honkloom/panel"
+		},
+		"depends": {
+			"acl": [ "luci-app-honkloom" ]
+		}
+	}
+}
