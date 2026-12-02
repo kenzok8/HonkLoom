@@ -276,8 +276,8 @@ def has_apk_mkpkg() -> bool:
     apk_bin = shutil.which("apk")
     if not apk_bin:
         return False
-    res = subprocess.run([apk_bin, "mkpkg", "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return res.returncode == 0
+    res = subprocess.run([apk_bin, "mkpkg", "--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return "Usage: apk mkpkg" in (res.stdout or "")
 
 
 def build_apk(version: str, arch: str, bin_path: Path) -> Path | None:
@@ -307,6 +307,7 @@ def build_apk(version: str, arch: str, bin_path: Path) -> Path | None:
 
         cmd = [
             "apk", "mkpkg",
+            "--compat", "3.0.0",
             "--info", "name:honkloom",
             "--info", f"version:{ver}-r1",
             "--info", f"arch:{owrt_arch}",
