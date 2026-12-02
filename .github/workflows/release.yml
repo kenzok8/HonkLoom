@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v7
         with:
@@ -80,49 +82,11 @@ jobs:
 
       - name: Generate Release Notes
         run: |
-          VERSION="${{ steps.ver.outputs.tag }}"
-          VER="${VERSION#v}"
-          CORE_TAG="$(python3 -c 'import json; d=json.load(open("scripts/bundle.lock.json")); print(d["core"]["tag"])')"
-          CORE_SHA="$(python3 -c 'import json; d=json.load(open("scripts/bundle.lock.json")); print(d["core"]["commit"][:12])')"
-          GEO_TAG="$(python3 -c 'import json; d=json.load(open("scripts/bundle.lock.json")); print(d["geo"]["tag"])')"
-          cat > release-notes.md <<EOF
-          ## HonkLoom ${VERSION}
-
-          - **Git Tag**：\`${VERSION}\`
-          - **面板版本**：\`${VER}\`
-          - **Linux 捆绑上游核心**：\`daeuniverse/honk\` \`${CORE_TAG}\`（\`${CORE_SHA}\`）
-          - **Geo 规则数据**：\`Loyalsoldier/v2ray-rules-dat\` \`${GEO_TAG}\`
-
-          ### 核心功能
-
-          - **总览与交互式拓扑**：主控开关、规则 / 全局 / 直连切换、4 站连通性探测（字节跳动 / Cloudflare / YouTube / Claude）、策略组选路与扁平光纤节点流向拓扑。
-          - **实时流量页**：原生 SVG 双线速率走势（5 分钟 / 30 分钟 / 1 小时）与 Top 出口节点 / Top 域名双栏占比。
-          - **订阅与节点管理**：支持 Clash YAML、Surge INI、Sing-box JSON、Base64 与分享链接，自动过滤信息节点并跳过 SSR / Snell，支持矢量国旗与地区筛选。
-          - **拖拽分流与右侧场景抽屉**：常用场景与自定义规则支持鼠标与触摸上下拖拽排序；点击内置场景滑出右侧抽屉编辑域名、快捷添加与折叠高级 DAE 表达式；支持 \`.dae\` / \`.json\` 导入备份。
-          - **智能网卡探测与系统体检**：自动识别宿主机真实网卡并提供主路由 / 旁路由 / 仅本机代理三场景匹配；集成 6 格系统体检、GeoIP / GeoSite 在线更新与 60 秒断网自动回滚。
-
-          ### 一键安装（自动识别架构与平台）
-
-          \`\`\`sh
-          curl -fsSL https://raw.githubusercontent.com/kenzok8/HonkLoom/main/scripts/install.sh | sh
-          \`\`\`
-
-          ### 发行资产分组
-
-          | 适用平台 | 资产文件 | 说明 |
-          | :--- | :--- | :--- |
-          | **OpenWrt 25.12** | \`honkloom_${VER}-r1_openwrt-25.12_x86_64.apk\`<br>\`honkloom_${VER}-r1_openwrt-25.12_aarch64_generic.apk\` | 纯面板 APKv3 包，搭配 \`openwrt-honk\` 核心使用 |
-          | **OpenWrt 24.10** | \`honkloom_${VER}-r1_openwrt-24.10_x86_64.ipk\`<br>\`honkloom_${VER}-r1_openwrt-24.10_aarch64_generic.ipk\` | 纯面板 IPK 包，搭配 \`openwrt-honk\` 核心使用 |
-          | **iStoreOS / OpenWrt** | \`honkloom_${VER}_linux_amd64.run\`<br>\`honkloom_${VER}_linux_arm64.run\` | 自解压安装包（内置架构校验与 LuCI 入口） |
-          | **Debian / Ubuntu** | \`honkloom_${VER}_amd64.deb\`<br>\`honkloom_${VER}_arm64.deb\` | 内置 \`honk-core\` + GeoIP / GeoSite + systemd 服务 |
-          | **通用 Linux** | \`honkloom_${VER}_linux_amd64.tar.gz\`<br>\`honkloom_${VER}_linux_arm64.tar.gz\` | 离线完整压缩包（含安装脚本） |
-          | **校验文件** | \`SHA256SUMS\` | 全资产 SHA-256 校验清单 |
-
-          ### 已知限制
-
-          - 官方 \`honk-core\` 要求 Linux \`6.12+\` 且开启 BTF 与 bpffs；OpenWrt 24.10（\`6.6.40+\`）请搭配 \`openwrt-honk\` 6.6 兼容核心。
-          - 本地与 CI 已验证单元测试、多平台打包与 \`SHA256SUMS\` 一致性；OpenWrt 24.10 \`.ipk\` 已在实机完成 \`opkg --noaction\` 校验。
-          EOF
+          python3 ./scripts/gen_release_notes.py \
+            --version "${{ steps.ver.outputs.tag }}" \
+            --dist dist \
+            --output release-notes.md
+          cat release-notes.md
 
       - name: Publish GitHub Release
         env:
