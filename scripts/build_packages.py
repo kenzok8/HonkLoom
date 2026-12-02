@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Build zero-xattr .deb, self-extracting .run, and .tar.gz packages for HonkLoom."""
+"""Build .deb, OpenWrt .ipk/.apk, self-extracting .run, and .tar.gz packages for HonkLoom."""
 
 import argparse
 import hashlib
 import io
 import json
 import os
+import shutil
 import stat
+import subprocess
 import tarfile
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -185,12 +188,152 @@ def build_tarball(version: str, arch: str, bin_path: Path, bundle: dict[str, byt
     return out_path
 
 
+OPENWRT_ARCH = {
+    "amd64": "x86_64",
+    "arm64": "aarch64_generic",
+}
+
+
+def openwrt_scripts() -> tuple[bytes, bytes]:
+    postinst = (
+        "#!/bin/sh\n"
+        "[ -n \"${IPKG_INSTROOT:-}\" ] && exit 0\n"
+        "mkdir -p /etc/honkloom /etc/honk\n"
+        "chmod 0700 /etc/honk\n"
+        "rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache\n"
+        "[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true\n"
+        "[ -x /etc/init.d/honkloom ] && /etc/init.d/honkloom enable >/dev/null 2>&1 || true\n"
+        "[ -x /etc/init.d/honkloom ] && /etc/init.d/honkloom restart >/dev/null 2>&1 || true\n"
+        "exit 0\n"
+    ).encode("utf-8")
+    prerm = (
+        "#!/bin/sh\n"
+        "[ -n \"${IPKG_INSTROOT:-}\" ] && exit 0\n"
+        "[ -x /etc/init.d/honkloom ] && /etc/init.d/honkloom stop >/dev/null 2>&1 || true\n"
+        "[ -x /etc/init.d/honkloom ] && /etc/init.d/honkloom disable >/dev/null 2>&1 || true\n"
+        "exit 0\n"
+    ).encode("utf-8")
+    return postinst, prerm
+
+
+def openwrt_panel_files(bin_path: Path) -> list[tuple[str, bytes, int]]:
+    return [
+        ("usr/bin/honkloom", bin_path.read_bytes(), 0o755),
+        ("etc/init.d/honkloom", (ROOT / "deploy/openwrt/honkloom.init").read_bytes(), 0o755),
+        ("usr/share/luci/menu.d/luci-app-honkloom.json", (ROOT / "deploy/openwrt/luci/menu.json").read_bytes(), 0o644),
+        ("usr/share/rpcd/acl.d/luci-app-honkloom.json", (ROOT / "deploy/openwrt/luci/acl.json").read_bytes(), 0o644),
+        ("www/luci-static/resources/view/honkloom/panel.js", (ROOT / "deploy/openwrt/luci/view.js").read_bytes(), 0o644),
+    ]
+
+
+def build_ipk(version: str, arch: str, bin_path: Path) -> Path:
+    """Build standard OpenWrt 24.10 opkg .ipk (panel-only; pairs with openwrt-honk core)."""
+    ver = version.lstrip("v")
+    owrt_arch = OPENWRT_ARCH[arch]
+    out_path = DIST / f"honkloom_{ver}-r1_openwrt-24.10_{owrt_arch}.ipk"
+    postinst, prerm = openwrt_scripts()
+    files = openwrt_panel_files(bin_path)
+    installed_size = sum(len(data) for _, data, _ in files)
+
+    ctrl_buf = io.BytesIO()
+    with tarfile.open(fileobj=ctrl_buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tf:
+        control = (
+            "Package: honkloom\n"
+            f"Version: {ver}-r1\n"
+            "Section: net\n"
+            "Category: Network\n"
+            "Priority: optional\n"
+            f"Architecture: {owrt_arch}\n"
+            f"Installed-Size: {installed_size}\n"
+            "Maintainer: kenzok8 <kenzok8@gmail.com>\n"
+            "Description: Minimalist Apple-style web panel for Honk eBPF proxy (:2027)\n"
+        ).encode("utf-8")
+        add_bytes(tf, "./control", control, 0o644)
+        add_bytes(tf, "./postinst", postinst, 0o755)
+        add_bytes(tf, "./prerm", prerm, 0o755)
+
+    data_buf = io.BytesIO()
+    with tarfile.open(fileobj=data_buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tf:
+        for d in [
+            "./etc", "./etc/init.d", "./etc/honkloom",
+            "./usr", "./usr/bin", "./usr/share", "./usr/share/luci", "./usr/share/luci/menu.d",
+            "./usr/share/rpcd", "./usr/share/rpcd/acl.d",
+            "./www", "./www/luci-static", "./www/luci-static/resources",
+            "./www/luci-static/resources/view", "./www/luci-static/resources/view/honkloom",
+        ]:
+            add_dir(tf, d)
+        for rel, data, mode in files:
+            add_bytes(tf, f"./{rel}", data, mode)
+
+    with tarfile.open(out_path, mode="w:gz", format=tarfile.USTAR_FORMAT) as outer:
+        add_bytes(outer, "./debian-binary", b"2.0\n", 0o644)
+        add_bytes(outer, "./control.tar.gz", ctrl_buf.getvalue(), 0o644)
+        add_bytes(outer, "./data.tar.gz", data_buf.getvalue(), 0o644)
+    return out_path
+
+
+def has_apk_mkpkg() -> bool:
+    apk_bin = shutil.which("apk")
+    if not apk_bin:
+        return False
+    res = subprocess.run([apk_bin, "mkpkg", "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return res.returncode == 0
+
+
+def build_apk(version: str, arch: str, bin_path: Path) -> Path | None:
+    """Build genuine OpenWrt 25.12 APKv3 .apk via apk-tools 3 `apk mkpkg` when available."""
+    if not has_apk_mkpkg():
+        return None
+    ver = version.lstrip("v")
+    owrt_arch = OPENWRT_ARCH[arch]
+    out_path = DIST / f"honkloom_{ver}-r1_openwrt-25.12_{owrt_arch}.apk"
+    postinst, prerm = openwrt_scripts()
+    files = openwrt_panel_files(bin_path)
+
+    with tempfile.TemporaryDirectory(prefix="honkloom-apk-") as td:
+        root_dir = Path(td) / "root"
+        for rel, data, mode in files:
+            dst = root_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+            os.chmod(dst, mode)
+        (root_dir / "etc/honkloom").mkdir(parents=True, exist_ok=True)
+        pi_path = Path(td) / "post-install"
+        pr_path = Path(td) / "pre-deinstall"
+        pi_path.write_bytes(postinst)
+        pr_path.write_bytes(prerm)
+        os.chmod(pi_path, 0o755)
+        os.chmod(pr_path, 0o755)
+
+        cmd = [
+            "apk", "mkpkg",
+            "--info", "name:honkloom",
+            "--info", f"version:{ver}-r1",
+            "--info", f"arch:{owrt_arch}",
+            "--info", "description:Minimalist Apple-style web panel for Honk eBPF proxy (:2027)",
+            "--info", "license:MIT",
+            "--info", "url:https://github.com/kenzok8/HonkLoom",
+            "--script", f"post-install:{pi_path}",
+            "--script", f"pre-deinstall:{pr_path}",
+            "--files", str(root_dir),
+            "--output", str(out_path),
+        ]
+        subprocess.run(cmd, check=True)
+    return out_path
+
+
 def build_run_installer(version: str, arch: str, tar_path: Path) -> Path:
     ver = version.lstrip("v")
     out_path = DIST / f"honkloom_{ver}_linux_{arch}.run"
+    expected_uname = "x86_64" if arch == "amd64" else "aarch64|arm64"
     header = (
         "#!/bin/sh\n"
         "set -eu\n"
+        "HOST_ARCH=\"$(uname -m 2>/dev/null || echo unknown)\"\n"
+        f"case \"$HOST_ARCH\" in\n"
+        f"  {expected_uname}) ;;\n"
+        f"  *) echo \"错误：此安装包仅适用于 {arch}，当前设备架构为 $HOST_ARCH。\" >&2; exit 1 ;;\n"
+        "esac\n"
         "TMPDIR=\"$(mktemp -d)\"\n"
         "trap 'rm -rf \"$TMPDIR\"' EXIT\n"
         "SKIP=\"$(awk '/^__HONKLOOM_ARCHIVE__$/ {print NR + 1; exit 0;}' \"$0\")\"\n"
@@ -211,6 +354,7 @@ def main() -> None:
     args = parser.parse_args()
 
     artifacts: list[Path] = []
+    apk_built = 0
     for arch in ("amd64", "arm64"):
         bin_path = DIST / f"honkloom-linux-{arch}"
         if not bin_path.exists():
@@ -218,13 +362,21 @@ def main() -> None:
         bundle = load_bundle(arch)
         deb = build_deb(args.version, arch, bin_path, bundle)
         tar = build_tarball(args.version, arch, bin_path, bundle)
+        ipk = build_ipk(args.version, arch, bin_path)
         panel_tar = build_tarball(args.version, arch, bin_path, None)
         run = build_run_installer(args.version, arch, panel_tar)
         panel_tar.unlink()
-        artifacts.extend([deb, tar, run])
+        artifacts.extend([deb, tar, ipk, run])
+        apk = build_apk(args.version, arch, bin_path)
+        if apk is not None:
+            artifacts.append(apk)
+            apk_built += 1
 
     if not artifacts:
         raise SystemExit("No dist/honkloom-linux-* binaries found. Run `make build-all` first.")
+
+    if apk_built == 0:
+        print("Note: skipped OpenWrt 25.12 .apk (requires apk-tools 3 `apk mkpkg` in Linux CI / OpenWrt 25.12 SDK)")
 
     lines = []
     for p in sorted(artifacts, key=lambda x: x.name):

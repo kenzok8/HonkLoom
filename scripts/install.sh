@@ -1,7 +1,13 @@
 #!/bin/sh
 set -eu
 
-BIN_SRC="${1:-./honkloom}"
+# HonkLoom unified installer:
+#   Offline (inside .run / .tar.gz): sh ./install.sh ./honkloom
+#   Online auto-detect:              curl -fsSL https://raw.githubusercontent.com/kenzok8/HonkLoom/main/scripts/install.sh | sh
+
+BIN_SRC="${1:-}"
+REPO="${HONKLOOM_REPO:-kenzok8/HonkLoom}"
+VERSION="${HONKLOOM_VERSION:-latest}"
 FORCE_LINUX66="${HONKLOOM_ALLOW_66:-0}"
 CORE_MARK=/usr/share/honkloom/.bundled-core
 LANE=none
@@ -44,7 +50,145 @@ check_kernel() {
 	exit 1
 }
 
+detect_arch() {
+	m="$(uname -m 2>/dev/null || echo unknown)"
+	case "$m" in
+		x86_64|amd64)
+			ARCH="amd64"
+			OWRT_ARCH="x86_64"
+			;;
+		aarch64|arm64)
+			ARCH="arm64"
+			OWRT_ARCH="aarch64_generic"
+			;;
+		*)
+			echo "错误：暂不支持当前 CPU 架构 $m（当前支持 x86_64 / arm64）。" >&2
+			exit 1
+			;;
+	esac
+}
+
+http_get() {
+	url="$1"
+	dst="$2"
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL "$url" -o "$dst"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -qO "$dst" "$url"
+	else
+		echo "错误：需要 curl 或 wget 以下载安装包。" >&2
+		exit 1
+	fi
+}
+
+verify_sha256() {
+	sums_file="$1"
+	target_name="$2"
+	target_path="$3"
+	expected="$(awk -v f="$target_name" '$2 == f {print $1; exit}' "$sums_file")"
+	if [ -z "$expected" ]; then
+		echo "[校验] 未在 SHA256SUMS 中找到 $target_name，中止安装。" >&2
+		exit 1
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then
+		got="$(sha256sum "$target_path" | awk '{print $1}')"
+	elif command -v openssl >/dev/null 2>&1; then
+		got="$(openssl dgst -sha256 "$target_path" | awk '{print $NF}')"
+	else
+		echo "[校验] 警告：系统缺少 sha256sum/openssl，跳过校验。"
+		return 0
+	fi
+	if [ "$got" != "$expected" ]; then
+		echo "错误：$target_name SHA-256 校验失败（期望 $expected，实际 $got）。" >&2
+		exit 1
+	fi
+	echo "[校验] $target_name SHA-256 校验通过。"
+}
+
+online_install() {
+	detect_arch
+	TMPDIR="$(mktemp -d)"
+	trap 'rm -rf "$TMPDIR"' EXIT
+
+	if [ "$VERSION" = "latest" ]; then
+		BASE_URL="https://github.com/${REPO}/releases/latest/download"
+	else
+		BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+	fi
+
+	echo "[在线安装] 正在获取校验清单（架构：$ARCH / $OWRT_ARCH）…"
+	http_get "${BASE_URL}/SHA256SUMS" "${TMPDIR}/SHA256SUMS"
+
+	pick_asset() {
+		pat="$1"
+		awk -v p="$pat" '$2 ~ p {print $2; exit}' "${TMPDIR}/SHA256SUMS"
+	}
+
+	ASSET=""
+	MODE=""
+	if [ -f /etc/openwrt_release ]; then
+		if command -v apk >/dev/null 2>&1; then
+			ASSET="$(pick_asset "^honkloom_.*_openwrt-25\\.12_${OWRT_ARCH}\\.apk$")"
+			[ -n "$ASSET" ] && MODE="apk"
+		elif command -v opkg >/dev/null 2>&1; then
+			ASSET="$(pick_asset "^honkloom_.*_openwrt-24\\.10_${OWRT_ARCH}\\.ipk$")"
+			[ -n "$ASSET" ] && MODE="ipk"
+		fi
+		if [ -z "$ASSET" ]; then
+			ASSET="$(pick_asset "^honkloom_.*_linux_${ARCH}\\.run$")"
+			MODE="run"
+		fi
+	elif [ -f /etc/debian_version ] && command -v dpkg >/dev/null 2>&1; then
+		ASSET="$(pick_asset "^honkloom_.*_${ARCH}\\.deb$")"
+		MODE="deb"
+	else
+		ASSET="$(pick_asset "^honkloom_.*_linux_${ARCH}\\.tar\\.gz$")"
+		MODE="tar"
+	fi
+
+	if [ -z "$ASSET" ]; then
+		echo "错误：未在发行版清单中找到匹配当前设备（$ARCH）的安装包。" >&2
+		exit 1
+	fi
+
+	echo "[在线安装] 匹配到安装包：$ASSET（方式：$MODE）"
+	http_get "${BASE_URL}/${ASSET}" "${TMPDIR}/${ASSET}"
+	verify_sha256 "${TMPDIR}/SHA256SUMS" "$ASSET" "${TMPDIR}/${ASSET}"
+
+	case "$MODE" in
+		apk)
+			apk add --allow-untrusted "${TMPDIR}/${ASSET}"
+			;;
+		ipk)
+			opkg install "${TMPDIR}/${ASSET}"
+			;;
+		deb)
+			dpkg -i "${TMPDIR}/${ASSET}"
+			;;
+		run)
+			sh "${TMPDIR}/${ASSET}"
+			;;
+		tar)
+			mkdir -p "${TMPDIR}/unpack"
+			tar -xzf "${TMPDIR}/${ASSET}" -C "${TMPDIR}/unpack"
+			cd "${TMPDIR}/unpack"
+			sh ./install.sh ./honkloom
+			;;
+	esac
+	echo ""
+	echo "HonkLoom 安装完成！默认访问地址：http://<本机IP>:2027"
+	exit 0
+}
+
 check_kernel
+
+if [ -z "$BIN_SRC" ] || [ "$BIN_SRC" = "--online" ]; then
+	if [ -f "./honkloom" ] && [ "$BIN_SRC" != "--online" ]; then
+		BIN_SRC="./honkloom"
+	else
+		online_install
+	fi
+fi
 
 if [ ! -f "$BIN_SRC" ]; then
 	echo "错误：未找到二进制文件 $BIN_SRC" >&2

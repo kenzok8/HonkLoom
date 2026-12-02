@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Go vet and unit tests
+        run: |
+          go vet ./...
+          go test -v -race ./...
+
+      - name: Check JS, Shell, and Python syntax
+        run: |
+          node --check web/js/presets.js
+          node --check web/js/store.js
+          node --check web/js/app.js
+          sh -n scripts/install.sh
+          sh -n scripts/uninstall.sh
+          sh -n deploy/openwrt/honkloom.init
+          python3 -m py_compile scripts/build_packages.py
+
+      - name: Verify cross-compile targets
+        run: |
+          make build-all VERSION=v0.0.0-ci

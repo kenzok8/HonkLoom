@@ -91,6 +91,50 @@ window.HonkPresets = {
       .replace(/'/g, "&#39;");
   },
 
+  flagSVG(region, size = 16) {
+    const code = String(region || "OTHER").toUpperCase();
+    const h = Math.round(size * 0.72);
+    const wrap = (inner) =>
+      `<svg class="flag-svg" width="${size}" height="${h}" viewBox="0 0 24 17" fill="none" aria-hidden="true"><clipPath id="fc-${code}"><rect width="24" height="17" rx="2.5"/></clipPath><g clip-path="url(#fc-${code})">${inner}</g><rect x="0.35" y="0.35" width="23.3" height="16.3" rx="2.3" stroke="rgba(128,128,128,0.22)" stroke-width="0.7"/></svg>`;
+    switch (code) {
+      case "HK":
+        return wrap(`<rect width="24" height="17" fill="#DE2910"/><g transform="translate(12 8.5)" fill="#fff"><circle r="1.4"/><circle cx="0" cy="-3.4" r="1.3"/><circle cx="3.2" cy="-1.1" r="1.3"/><circle cx="2" cy="2.8" r="1.3"/><circle cx="-2" cy="2.8" r="1.3"/><circle cx="-3.2" cy="-1.1" r="1.3"/></g>`);
+      case "TW":
+        return wrap(`<rect width="24" height="17" fill="#FE0000"/><rect width="12" height="8.5" fill="#000095"/><circle cx="6" cy="4.25" r="2.3" fill="#fff"/>`);
+      case "JP":
+        return wrap(`<rect width="24" height="17" fill="#FFFFFF"/><circle cx="12" cy="8.5" r="4.5" fill="#BC002D"/>`);
+      case "SG":
+        return wrap(`<rect width="24" height="8.5" fill="#EF3340"/><rect y="8.5" width="24" height="8.5" fill="#FFFFFF"/><circle cx="6.2" cy="4.3" r="2.7" fill="#fff"/><circle cx="7.4" cy="4.3" r="2.3" fill="#EF3340"/><circle cx="9.6" cy="4.3" r="0.7" fill="#fff"/>`);
+      case "US":
+        return wrap(`<rect width="24" height="17" fill="#FFFFFF"/><path d="M0 1h24M0 3.7h24M0 6.4h24M0 9.1h24M0 11.8h24M0 14.5h24" stroke="#B22234" stroke-width="1.4"/><rect width="10.5" height="9.2" fill="#3C3B6E"/><circle cx="3" cy="2.6" r="0.6" fill="#fff"/><circle cx="5.4" cy="2.6" r="0.6" fill="#fff"/><circle cx="7.8" cy="2.6" r="0.6" fill="#fff"/><circle cx="4.2" cy="4.6" r="0.6" fill="#fff"/><circle cx="6.6" cy="4.6" r="0.6" fill="#fff"/><circle cx="3" cy="6.6" r="0.6" fill="#fff"/><circle cx="5.4" cy="6.6" r="0.6" fill="#fff"/><circle cx="7.8" cy="6.6" r="0.6" fill="#fff"/>`);
+      case "KR":
+        return wrap(`<rect width="24" height="17" fill="#FFFFFF"/><path d="M12 4.5a4 4 0 0 1 0 8 2 2 0 0 1 0-4 2 2 0 0 0 0-4z" fill="#CD2E3A"/><path d="M12 12.5a4 4 0 0 1 0-8 2 2 0 0 1 0 4 2 2 0 0 0 0 4z" fill="#0047A0"/>`);
+      case "DE":
+        return wrap(`<rect width="24" height="5.7" fill="#18181B"/><rect y="5.7" width="24" height="5.7" fill="#DD0000"/><rect y="11.4" width="24" height="5.6" fill="#FFCE00"/>`);
+      case "UK":
+        return wrap(`<rect width="24" height="17" fill="#012169"/><path d="M0 0L24 17M24 0L0 17" stroke="#fff" stroke-width="2.6"/><path d="M0 0L24 17M24 0L0 17" stroke="#C8102E" stroke-width="1.2"/><path d="M12 0V17M0 8.5H24" stroke="#fff" stroke-width="4.2"/><path d="M12 0V17M0 8.5H24" stroke="#C8102E" stroke-width="2.2"/>`);
+      default:
+        return wrap(`<rect width="24" height="17" fill="#3B82F6" fill-opacity="0.18"/><circle cx="12" cy="8.5" r="5" stroke="#3B82F6" stroke-width="1.3"/><path d="M7 8.5h10M12 3.5c1.5 1.4 2.2 3.1 2.2 5s-.7 3.6-2.2 5c-1.5-1.4-2.2-3.1-2.2-5s.7-3.6 2.2-5z" stroke="#3B82F6" stroke-width="1"/>`);
+    }
+  },
+
+  protoBadge(proto) {
+    const p = String(proto || "").toLowerCase();
+    const map = {
+      vless: { letter: "V", cls: "pb-blue" },
+      vmess: { letter: "V", cls: "pb-indigo" },
+      trojan: { letter: "T", cls: "pb-sky" },
+      hysteria2: { letter: "H", cls: "pb-teal" },
+      hy2: { letter: "H", cls: "pb-teal" },
+      tuic: { letter: "T", cls: "pb-cyan" },
+      ss: { letter: "S", cls: "pb-slate" },
+      anytls: { letter: "A", cls: "pb-blue" },
+      juicity: { letter: "J", cls: "pb-indigo" },
+      socks5: { letter: "S", cls: "pb-slate" }
+    };
+    return map[p] || { letter: (p[0] || "N").toUpperCase(), cls: "pb-slate" };
+  },
+
   matchNodesLocally(group, nodes) {
     const enabled = (nodes || []).filter((n) => n.enabled);
     const f = group.filter || {};

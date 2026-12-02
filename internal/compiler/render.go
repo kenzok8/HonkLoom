@@ -143,10 +143,15 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 
 	// global {}
 	g := st.Global
-	lan := "br-lan"
-	if len(g.LanInterfaces) > 0 && strings.TrimSpace(g.LanInterfaces[0]) != "" {
-		lan = sanitizeQuote(strings.Join(g.LanInterfaces, ","))
+	var cleanLans []string
+	if strings.ToLower(strings.TrimSpace(g.DeployRole)) != "local" {
+		for _, it := range g.LanInterfaces {
+			if c := sanitizeQuote(it); c != "" {
+				cleanLans = append(cleanLans, c)
+			}
+		}
 	}
+	lan := strings.Join(cleanLans, ",")
 	wan := sanitizeQuote(g.WanInterface)
 	if wan == "" {
 		wan = "auto"
@@ -182,7 +187,9 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 
 	b.WriteString("global {\n")
 	fmt.Fprintf(&b, "    wan_interface: %s\n", wan)
-	fmt.Fprintf(&b, "    lan_interface: '%s'\n", lan)
+	if lan != "" {
+		fmt.Fprintf(&b, "    lan_interface: '%s'\n", lan)
+	}
 	fmt.Fprintf(&b, "    log_level: %s\n", logLevel)
 	fmt.Fprintf(&b, "    dial_mode: %s\n", dial)
 	fmt.Fprintf(&b, "    allow_insecure: %t\n", g.AllowInsecure)
@@ -363,43 +370,10 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 	fmt.Fprintf(&b, "    sport(%d, 22) -> direct(must)\n", panelPort)
 	b.WriteString("    # honk:local-direct-begin\n")
 	b.WriteString("    # honk:local-direct-end\n")
-	if st.Routing.PrivateDirect {
-		b.WriteString("    dip(geoip: private) && !dport(53) -> direct(must)\n")
-		b.WriteString("    domain(geosite: private) -> direct\n")
-	}
 	b.WriteString("    l4proto(udp) && dport(123) -> direct\n")
 	b.WriteString("    domain(connectivitycheck.gstatic.com, msftconnecttest.com) -> direct\n")
-	if st.Routing.SteamDirect {
-		b.WriteString("    domain(geosite: steam@cn, suffix: steamcontent.com) -> direct\n")
-	}
-	if st.Routing.BlockQUIC {
-		b.WriteString("    l4proto(udp) && dport(443) && !dip(geoip: cn) -> block\n")
-	}
-	if st.Routing.AISplit {
-		ag := safeIdent(st.Routing.AIGroup)
-		if !seenGroups[ag] {
-			ag = fallback
-		}
-		fmt.Fprintf(&b, "    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, suffix: cursor.com, geosite: category-ai-!cn) -> %s\n", ag)
-	}
-	if st.Routing.MediaSplit {
-		mg := safeIdent(st.Routing.MediaGroup)
-		if !seenGroups[mg] {
-			mg = fallback
-		}
-		fmt.Fprintf(&b, "    domain(geosite: netflix, geosite: disney, geosite: youtube, geosite: spotify, geosite: bahamut) -> %s\n", mg)
-	}
-	if st.Routing.ChinaDirect {
-		b.WriteString("    dip(geoip: cn) && !dport(53) -> direct(must)\n")
-		b.WriteString("    domain(geosite: cn) -> direct\n")
-		b.WriteString("    domain(geosite: apple-cn) -> direct\n")
-		b.WriteString("    domain(geosite: category-games@cn) -> direct\n")
-		b.WriteString("    domain(geosite: category-ai-cn) -> direct\n")
-		b.WriteString("    domain(geosite: onedrive) -> direct\n")
-	}
-	if st.Routing.BlockAds {
-		b.WriteString("    domain(geosite: category-ads-all) -> block\n")
-	}
+
+	// User custom rules (highest priority after anti-lockout guards)
 	for _, r := range st.Routing.CustomRules {
 		if !r.Enabled || strings.TrimSpace(r.Value) == "" {
 			continue
@@ -423,6 +397,162 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 		case "pname":
 			fmt.Fprintf(&b, "    pname(%s) -> %s\n", val, out)
 		}
+	}
+
+	// Custom raw routing snippet preserved across UI edits
+	if snip := strings.TrimSpace(st.Routing.RawRoutingSnippet); snip != "" {
+		b.WriteString("    # honkloom:custom-snippet-begin\n")
+		for _, ln := range strings.Split(strings.ReplaceAll(snip, "\r\n", "\n"), "\n") {
+			t := strings.TrimSpace(ln)
+			if t == "" {
+				continue
+			}
+			fmt.Fprintf(&b, "    %s\n", t)
+		}
+		b.WriteString("    # honkloom:custom-snippet-end\n")
+	}
+
+	// Built-in scenario blocks emitted strictly in user-dragged priority order
+	resolveOut := func(candidate, def string) string {
+		c := strings.TrimSpace(candidate)
+		if c == "" {
+			c = def
+		}
+		if c == "direct" || c == "direct(must)" || c == "block" {
+			return c
+		}
+		id := safeIdent(c)
+		if seenGroups[id] {
+			return id
+		}
+		return fallback
+	}
+	formatDomainItem := func(raw string) string {
+		s := strings.TrimSpace(sanitizeQuote(raw))
+		if s == "" {
+			return ""
+		}
+		low := strings.ToLower(s)
+		for _, pfx := range []string{"geosite:", "suffix:", "full:", "keyword:", "regexp:"} {
+			if strings.HasPrefix(low, pfx) {
+				rest := strings.TrimSpace(s[len(pfx):])
+				if rest == "" {
+					return ""
+				}
+				return pfx + " " + rest
+			}
+		}
+		return "suffix: " + s
+	}
+	emitOverride := func(ov model.ScenarioOverride, out string, keepIPRule string) bool {
+		hasDom := len(ov.Domains) > 0
+		hasRaw := len(ov.RawLines) > 0
+		if !hasDom && !hasRaw {
+			return false
+		}
+		if hasDom {
+			var parts []string
+			for _, d := range ov.Domains {
+				if f := formatDomainItem(d); f != "" {
+					parts = append(parts, f)
+				}
+			}
+			if keepIPRule != "" && !hasRaw {
+				b.WriteString("    " + keepIPRule + "\n")
+			}
+			if len(parts) > 0 {
+				fmt.Fprintf(&b, "    domain(%s) -> %s\n", strings.Join(parts, ", "), out)
+			}
+		}
+		for _, ln := range ov.RawLines {
+			t := strings.TrimSpace(ln)
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			if !strings.Contains(t, "->") {
+				fmt.Fprintf(&b, "    %s -> %s\n", t, out)
+			} else {
+				fmt.Fprintf(&b, "    %s\n", t)
+			}
+		}
+		return true
+	}
+
+	defaultOrder := []string{"private", "ads", "quic", "ai", "media", "steam", "china"}
+	order := st.Routing.ScenarioOrder
+	if len(order) == 0 {
+		order = defaultOrder
+	}
+	emitted := map[string]bool{}
+	emitScenario := func(key string) {
+		if emitted[key] {
+			return
+		}
+		emitted[key] = true
+		ov := st.Routing.ScenarioOverrides[key]
+		switch key {
+		case "private":
+			if st.Routing.PrivateDirect {
+				out := resolveOut(ov.Outbound, "direct")
+				if !emitOverride(ov, out, "dip(geoip: private) && !dport(53) -> direct(must)") {
+					b.WriteString("    dip(geoip: private) && !dport(53) -> direct(must)\n")
+					fmt.Fprintf(&b, "    domain(geosite: private) -> %s\n", out)
+				}
+			}
+		case "steam":
+			if st.Routing.SteamDirect {
+				out := resolveOut(ov.Outbound, "direct")
+				if !emitOverride(ov, out, "") {
+					fmt.Fprintf(&b, "    domain(geosite: steam@cn, suffix: steamcontent.com) -> %s\n", out)
+				}
+			}
+		case "quic":
+			if st.Routing.BlockQUIC {
+				out := resolveOut(ov.Outbound, "block")
+				if !emitOverride(ov, out, "") {
+					fmt.Fprintf(&b, "    l4proto(udp) && dport(443) && !dip(geoip: cn) -> %s\n", out)
+				}
+			}
+		case "ai":
+			if st.Routing.AISplit {
+				ag := resolveOut(ov.Outbound, st.Routing.AIGroup)
+				if !emitOverride(ov, ag, "") {
+					fmt.Fprintf(&b, "    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, suffix: cursor.com, geosite: category-ai-!cn) -> %s\n", ag)
+				}
+			}
+		case "media":
+			if st.Routing.MediaSplit {
+				mg := resolveOut(ov.Outbound, st.Routing.MediaGroup)
+				if !emitOverride(ov, mg, "") {
+					fmt.Fprintf(&b, "    domain(geosite: netflix, geosite: disney, geosite: youtube, geosite: spotify, geosite: bahamut) -> %s\n", mg)
+				}
+			}
+		case "china":
+			if st.Routing.ChinaDirect {
+				out := resolveOut(ov.Outbound, "direct")
+				if !emitOverride(ov, out, "dip(geoip: cn) && !dport(53) -> direct(must)") {
+					b.WriteString("    dip(geoip: cn) && !dport(53) -> direct(must)\n")
+					fmt.Fprintf(&b, "    domain(geosite: cn) -> %s\n", out)
+					fmt.Fprintf(&b, "    domain(geosite: apple-cn) -> %s\n", out)
+					fmt.Fprintf(&b, "    domain(geosite: category-games@cn) -> %s\n", out)
+					fmt.Fprintf(&b, "    domain(geosite: category-ai-cn) -> %s\n", out)
+					fmt.Fprintf(&b, "    domain(geosite: onedrive) -> %s\n", out)
+				}
+			}
+		case "ads":
+			if st.Routing.BlockAds {
+				out := resolveOut(ov.Outbound, "block")
+				if !emitOverride(ov, out, "") {
+					fmt.Fprintf(&b, "    domain(geosite: category-ads-all) -> %s\n", out)
+				}
+			}
+		}
+	}
+	for _, k := range order {
+		emitScenario(k)
+	}
+	for _, k := range defaultOrder {
+		emitScenario(k)
 	}
 	fmt.Fprintf(&b, "    fallback: %s\n", fallback)
 	b.WriteString("}\n")

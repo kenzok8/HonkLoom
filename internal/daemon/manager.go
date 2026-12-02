@@ -63,6 +63,7 @@ type Manager struct {
 	logs        []LogEntry
 	clashListen string
 	clashSecret string
+	traffic     *TrafficRing
 
 	// 60s dead-man's switch rollback guard
 	rollbackTimer  *time.Timer
@@ -83,6 +84,7 @@ func NewManager(coreBin, configPath string, forceMock bool) *Manager {
 		mode:       "rule",
 		logs:       make([]LogEntry, 0, 200),
 		coreLog:    make(chan LogEntry, 256),
+		traffic:    newTrafficRing(isMock),
 	}
 	go func() {
 		for e := range m.coreLog {
@@ -194,6 +196,32 @@ func (m *Manager) Status() RuntimeStatus {
 	}
 }
 
+func (m *Manager) ValidateOnly(out compiler.RenderOutput) error {
+	if m.mockMode {
+		m.AppendLog("info", "validator", "预览模式：config.dae 语法校验通过（未改写文件）")
+		return nil
+	}
+	dir := filepath.Dir(m.configPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmpCfg := m.configPath + ".honkloom.check.dae"
+	if err := os.WriteFile(tmpCfg, []byte(out.ConfigDAE), 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(tmpCfg)
+	if _, err := exec.LookPath(m.coreBin); err == nil {
+		cmd := exec.Command(m.coreBin, "config", "validate", "--config", tmpCfg)
+		cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET=/usr/share/v2ray")
+		if raw, err := cmd.CombinedOutput(); err != nil {
+			m.AppendLog("error", "validator", "配置校验失败: "+strings.TrimSpace(string(raw)))
+			return fmt.Errorf("honk-core 语法校验失败: %s", strings.TrimSpace(string(raw)))
+		}
+	}
+	m.AppendLog("info", "validator", "honk-core 配置语法校验通过")
+	return nil
+}
+
 func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 	dir := filepath.Dir(m.configPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -201,10 +229,19 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 	}
 	tmpCfg := m.configPath + ".honkloom.tmp.dae"
 	secretsPath := filepath.Join(dir, "secrets.dae")
+	oldSecrets, oldErr := os.ReadFile(secretsPath)
+	restoreSecrets := func() {
+		if oldErr == nil {
+			_ = os.WriteFile(secretsPath, oldSecrets, 0o600)
+		} else {
+			_ = os.Remove(secretsPath)
+		}
+	}
 	if err := os.WriteFile(secretsPath, []byte(out.SecretsDAE), 0o600); err != nil {
 		return err
 	}
 	if err := os.WriteFile(tmpCfg, []byte(out.ConfigDAE), 0o600); err != nil {
+		restoreSecrets()
 		return err
 	}
 	defer os.Remove(tmpCfg)
@@ -214,6 +251,8 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 			cmd := exec.Command(m.coreBin, "config", "validate", "--config", tmpCfg)
 			cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET="+m.assetDir)
 			if raw, err := cmd.CombinedOutput(); err != nil {
+				// The live config.dae still includes secrets.dae; keep them paired.
+				restoreSecrets()
 				m.AppendLog("error", "compiler", "配置校验失败: "+strings.TrimSpace(string(raw)))
 				return fmt.Errorf("honk-core 语法校验失败: %s", strings.TrimSpace(string(raw)))
 			}
@@ -221,6 +260,7 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 	}
 
 	if err := os.Rename(tmpCfg, m.configPath); err != nil {
+		restoreSecrets()
 		return err
 	}
 	_ = os.Chmod(m.configPath, 0o600)

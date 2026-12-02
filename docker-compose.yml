@@ -1,0 +1,15 @@
+# 实验性 Docker 部署模板（仅限 Linux 6.12+ 且启用内核 BTF / bpffs 的宿主机）
+# 生产路由器 / Debian / Ubuntu 旁路由优先推荐使用 .ipk / .apk / .run / .deb 原生安装包。
+services:
+  honkloom:
+    build: .
+    container_name: honkloom
+    restart: unless-stopped
+    network_mode: host
+    pid: host
+    privileged: true
+    volumes:
+      - ./data/honkloom:/etc/honkloom
+      - ./data/honk:/etc/honk
+      - /sys/fs/bpf:/sys/fs/bpf
+      - /sys/kernel/btf:/sys/kernel/btf:ro

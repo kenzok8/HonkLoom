@@ -75,16 +75,16 @@ func CheckConnectivity(ctx context.Context, mock bool) []SiteCheck {
 		Name string
 		URL  string
 	}{
-		{"baidu", "国内直连 · 百度", "https://www.baidu.com"},
-		{"cloudflare", "海外连通 · Cloudflare", "https://cp.cloudflare.com/generate_204"},
-		{"google", "Google", "https://www.gstatic.com/generate_204"},
-		{"github", "GitHub", "https://github.com/robots.txt"},
+		{"bytedance", "字节跳动", "https://www.bytedance.com"},
+		{"cloudflare", "Cloudflare", "https://cp.cloudflare.com/generate_204"},
+		{"youtube", "YouTube", "https://www.youtube.com/generate_204"},
+		{"claude", "Claude", "https://api.anthropic.com"},
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	results := make([]SiteCheck, len(targets))
 	if mock {
-		mockMs := []int64{18, 64, 112, 148}
+		mockMs := []int64{18, 54, 86, 132}
 		for i, t := range targets {
 			results[i] = SiteCheck{
 				ID: t.ID, Name: t.Name, URL: t.URL,
@@ -102,12 +102,14 @@ func CheckConnectivity(ctx context.Context, mock bool) []SiteCheck {
 			defer wg.Done()
 			t0 := time.Now()
 			req, _ := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
+			req.Header.Set("User-Agent", "Mozilla/5.0")
 			resp, err := client.Do(req)
 			sc := SiteCheck{ID: id, Name: name, URL: rawURL, Checked: now}
 			if err == nil {
 				_ = resp.Body.Close()
 				sc.Code = resp.StatusCode
-				sc.OK = resp.StatusCode >= 200 && resp.StatusCode < 400
+				// Any non-5xx HTTP response proves TLS+HTTP reachability (e.g. Claude API 404/405).
+				sc.OK = resp.StatusCode >= 200 && resp.StatusCode < 500
 				sc.Ms = max(int64(1), time.Since(t0).Milliseconds())
 			}
 			results[idx] = sc

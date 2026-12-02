@@ -155,13 +155,13 @@ func parseUserInfoHeader(hdr string, out *ParseResult) {
 	}
 }
 
-// ParsePayload auto-detects Base64, Sing-box JSON, Clash YAML, or raw URI list.
+// ParsePayload auto-detects Base64, Sing-box JSON, Clash YAML, Surge INI, or raw URI list.
 func ParsePayload(raw, subID, subTag string) ParseResult {
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		return ParseResult{}
 	}
-	if !strings.Contains(text, "://") && !strings.Contains(text, "proxies:") && !strings.HasPrefix(text, "{") {
+	if !strings.Contains(text, "://") && !strings.Contains(text, "proxies:") && !strings.HasPrefix(text, "{") && !isSurgeINI(text) {
 		if dec, ok := safeBase64Decode(text); ok {
 			text = strings.TrimSpace(dec)
 		}
@@ -172,7 +172,110 @@ func ParsePayload(raw, subID, subTag string) ParseResult {
 	if strings.Contains(text, "proxies:") {
 		return parseClashYAML(text, subID, subTag)
 	}
+	if isSurgeINI(text) {
+		return parseSurgeINI(text, subID, subTag)
+	}
 	return parseURIList(text, subID, subTag)
+}
+
+var surgeLineRe = regexp.MustCompile(`(?im)^[^#;\[\]=\n][^=\n]*=\s*(ss|vmess|vless|trojan|hysteria2|hy2|tuic|anytls|socks5|snell|ssr|http|https)\s*,`)
+
+func isSurgeINI(text string) bool {
+	if strings.Contains(text, "[Proxy]") {
+		return true
+	}
+	return surgeLineRe.MatchString(text)
+}
+
+func parseSurgeINI(text, subID, subTag string) ParseResult {
+	var res ParseResult
+	seen := map[string]bool{}
+	hasSection := strings.Contains(text, "[Proxy]")
+	inProxy := !hasSection
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inProxy = strings.EqualFold(line, "[Proxy]")
+			continue
+		}
+		if !inProxy {
+			continue
+		}
+		eq := strings.Index(line, "=")
+		if eq <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(line[:eq])
+		rhs := strings.TrimSpace(line[eq+1:])
+		parts := strings.Split(rhs, ",")
+		if len(parts) < 3 {
+			continue
+		}
+		proto := strings.ToLower(strings.TrimSpace(parts[0]))
+		if proto == "direct" || proto == "reject" || proto == "reject-tinygif" {
+			continue
+		}
+		if IsInfoNode(name) {
+			res.SkippedInfo++
+			continue
+		}
+		if !SupportedProtocols[proto] {
+			res.SkippedUnsupported++
+			continue
+		}
+		host := strings.TrimSpace(parts[1])
+		port, err := strconv.Atoi(strings.TrimSpace(parts[2]))
+		if err != nil || host == "" || port <= 0 {
+			continue
+		}
+		m := map[string]any{}
+		for _, tok := range parts[3:] {
+			kv := strings.SplitN(strings.TrimSpace(tok), "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			k := strings.ToLower(strings.TrimSpace(kv[0]))
+			v := strings.Trim(strings.TrimSpace(kv[1]), `"'`)
+			switch k {
+			case "encrypt-method":
+				m["cipher"] = v
+			case "username":
+				if canonProto(proto) == "vmess" || canonProto(proto) == "vless" || canonProto(proto) == "tuic" {
+					m["uuid"] = v
+				} else {
+					m["username"] = v
+				}
+			default:
+				m[k] = v
+			}
+		}
+		uri := synthURI(proto, name, host, port, m)
+		if uri == "" || seen[uri] {
+			continue
+		}
+		seen[uri] = true
+		cp := canonProto(proto)
+		tag := stableID("n", subID+name+host+strconv.Itoa(port))
+		res.Nodes = append(res.Nodes, model.Node{
+			ID:        tag,
+			Tag:       tag,
+			Name:      name,
+			Protocol:  cp,
+			Address:   host,
+			Port:      port,
+			URI:       uri,
+			SubID:     subID,
+			SubTag:    subTag,
+			Region:    DetectRegion(name),
+			Enabled:   true,
+			LatencyMs: -1,
+		})
+	}
+	return res
 }
 
 func parseURIList(text, subID, subTag string) ParseResult {

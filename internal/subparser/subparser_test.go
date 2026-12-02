@@ -45,3 +45,26 @@ proxies:
 		t.Fatalf("expected 1 unsupported & 1 info skipped, got %d / %d", res.SkippedUnsupported, res.SkippedInfo)
 	}
 }
+
+func TestParseSurgeINI(t *testing.T) {
+	surgeText := `
+[Proxy]
+SG-Trojan = trojan, sg.example.com, 443, password=secret, sni=sg.example.com
+HK-SS = ss, hk.example.com, 8388, encrypt-method=aes-128-gcm, password=pass
+JP-Snell = snell, jp.example.com, 443, psk=abc, version=4
+剩余流量 500GB = trojan, info.example.com, 443, password=x
+`
+	res := ParsePayload(surgeText, "", "")
+	if len(res.Nodes) != 2 {
+		t.Fatalf("expected 2 valid Surge nodes, got %d", len(res.Nodes))
+	}
+	if res.Nodes[0].Protocol != "trojan" || res.Nodes[0].Region != "SG" {
+		t.Fatalf("unexpected first node: %+v", res.Nodes[0])
+	}
+	if res.Nodes[1].Protocol != "ss" || res.Nodes[1].Region != "HK" {
+		t.Fatalf("unexpected second node: %+v", res.Nodes[1])
+	}
+	if res.SkippedUnsupported != 1 || res.SkippedInfo != 1 {
+		t.Fatalf("expected 1 unsupported (snell) & 1 info skipped, got %d / %d", res.SkippedUnsupported, res.SkippedInfo)
+	}
+}

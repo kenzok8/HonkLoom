@@ -5,13 +5,20 @@ window.HonkStore = (() => {
     tab: "overview",
     overviewGroupId: "",
     nodesSubTab: "subs",       // subs | groups
-    routingSubTab: "presets",  // presets | rules | dns
-    settingsSubTab: "doctor",  // doctor | advanced | history
+    routingSubTab: "presets",  // presets | rules | dns | source
+    settingsSubTab: "doctor",  // doctor | updates | advanced | history
+    trafficWindow: "30m",      // 5m | 30m | 1h
     editingGroupIndex: -1,
+    editingScenarioId: "",
     auth: { enabled: false, username: "admin", authenticated: true },
     state: null,
     runtime: null,
     doctor: null,
+    traffic: null,
+    geo: null,
+    geoDetailsOpen: false,
+    updates: null,
+    previewDae: "",
     sites: [],
     logs: [],
     dirty: false,
@@ -123,7 +130,7 @@ window.HonkStore = (() => {
     if (!data.auth.authenticated) return;
     const res = await request("/api/v1/bootstrap");
     data.runtime = res.runtime;
-    if (!data.dirty && data.editingGroupIndex < 0) {
+    if (!data.dirty && data.editingGroupIndex < 0 && !data.editingScenarioId) {
       data.state = res.state;
       data.doctor = res.doctor;
     }

@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"net"
+	"runtime"
+	"time"
+)
 
 // AppState is the single source of truth persisted at /etc/honkloom/state.json.
 type AppState struct {
@@ -25,6 +29,7 @@ type AuthConfig struct {
 }
 
 type GlobalConfig struct {
+	DeployRole                string   `json:"deployRole,omitempty"` // router | gateway | local
 	WanInterface              string   `json:"wanInterface"`
 	LanInterfaces             []string `json:"lanInterfaces"`
 	DialMode                  string   `json:"dialMode"`
@@ -121,18 +126,27 @@ type CustomRule struct {
 	Note     string `json:"note,omitempty"`
 }
 
+type ScenarioOverride struct {
+	Domains  []string `json:"domains,omitempty"`  // Friendly domains or geosite:* entries
+	RawLines []string `json:"rawLines,omitempty"` // Optional advanced raw DAE routing lines
+	Outbound string   `json:"outbound,omitempty"` // Optional outbound override
+}
+
 type RoutingConfig struct {
-	PrivateDirect bool         `json:"privateDirect"`
-	ChinaDirect   bool         `json:"chinaDirect"`
-	BlockAds      bool         `json:"blockAds"`
-	AISplit       bool         `json:"aiSplit"`
-	AIGroup       string       `json:"aiGroup"`
-	MediaSplit    bool         `json:"mediaSplit"`
-	MediaGroup    string       `json:"mediaGroup"`
-	SteamDirect   bool         `json:"steamDirect"`
-	BlockQUIC     bool         `json:"blockQuic"`
-	Fallback      string       `json:"fallback"`
-	CustomRules   []CustomRule `json:"customRules"`
+	PrivateDirect     bool                        `json:"privateDirect"`
+	ChinaDirect       bool                        `json:"chinaDirect"`
+	BlockAds          bool                        `json:"blockAds"`
+	AISplit           bool                        `json:"aiSplit"`
+	AIGroup           string                      `json:"aiGroup"`
+	MediaSplit        bool                        `json:"mediaSplit"`
+	MediaGroup        string                      `json:"mediaGroup"`
+	SteamDirect       bool                        `json:"steamDirect"`
+	BlockQUIC         bool                        `json:"blockQuic"`
+	Fallback          string                      `json:"fallback"`
+	ScenarioOrder     []string                    `json:"scenarioOrder,omitempty"`
+	ScenarioOverrides map[string]ScenarioOverride `json:"scenarioOverrides,omitempty"`
+	RawRoutingSnippet string                      `json:"rawRoutingSnippet,omitempty"`
+	CustomRules       []CustomRule                `json:"customRules"`
 }
 
 type GeoDataConfig struct {
@@ -154,8 +168,25 @@ type Snapshot struct {
 	NodeCount int    `json:"nodeCount"`
 }
 
+func detectDefaultRoleAndLAN() (string, []string) {
+	if runtime.GOOS != "linux" {
+		return "router", []string{"br-lan"}
+	}
+	ifaces, err := net.Interfaces()
+	if err == nil {
+		for _, iface := range ifaces {
+			if iface.Name == "br-lan" {
+				return "router", []string{"br-lan"}
+			}
+		}
+	}
+	// Non-OpenWrt Linux (Debian/Ubuntu/Armbian): start safely in local-only mode to avoid loop/lockout
+	return "local", []string{}
+}
+
 func DefaultState() AppState {
 	now := time.Now().UTC().Format(time.RFC3339)
+	role, lans := detectDefaultRoleAndLAN()
 	return AppState{
 		Version:   "1",
 		Revision:  "rev-1",
@@ -165,8 +196,9 @@ func DefaultState() AppState {
 			Username: "admin",
 		},
 		Global: GlobalConfig{
+			DeployRole:                role,
 			WanInterface:              "auto",
-			LanInterfaces:             []string{"br-lan"},
+			LanInterfaces:             lans,
 			DialMode:                  "domain",
 			LogLevel:                  "info",
 			AllowInsecure:             false,
@@ -231,6 +263,7 @@ func DefaultState() AppState {
 			SteamDirect:   true,
 			BlockQUIC:     true,
 			Fallback:      "proxy",
+			ScenarioOrder: []string{"private", "ads", "quic", "ai", "media", "steam", "china"},
 			CustomRules:   []CustomRule{},
 		},
 		GeoData: GeoDataConfig{

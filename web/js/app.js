@@ -8,6 +8,77 @@
 
   const CHEVRON_SVG = `<svg class="chevron" viewBox="0 0 16 16" fill="none"><path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   const CHECK_SVG = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.3L4.9 8.7L9.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const GRIP_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 5H13M3 8H13M3 11H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+
+  const DEFAULT_SCENARIO_ORDER = ["private", "ads", "quic", "ai", "media", "steam", "china"];
+
+  function attachVerticalDragReorder(listEl, rowSelector, onReorder) {
+    if (!listEl) return;
+    listEl.querySelectorAll(".drag-handle").forEach((handle) => {
+      handle.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        const row = handle.closest(rowSelector);
+        if (!row) return;
+        e.preventDefault();
+
+        const rows = Array.from(listEl.querySelectorAll(rowSelector));
+        const fromIdx = rows.indexOf(row);
+        if (fromIdx < 0) return;
+
+        handle.setPointerCapture(e.pointerId);
+        const startY = e.clientY;
+        let toIdx = fromIdx;
+
+        row.classList.add("dragging");
+
+        const clearIndicators = () => {
+          rows.forEach((r) => r.classList.remove("drop-before", "drop-after"));
+        };
+
+        const onMove = (ev) => {
+          const dy = ev.clientY - startY;
+          row.style.transform = `translateY(${dy}px) scale(1.008)`;
+          clearIndicators();
+
+          let target = fromIdx;
+          for (let i = 0; i < rows.length; i++) {
+            if (i === fromIdx) continue;
+            const rect = rows[i].getBoundingClientRect();
+            const mid = rect.top + rect.height / 2;
+            if (ev.clientY < mid) {
+              target = i < fromIdx ? i : i - 1;
+              rows[i].classList.add("drop-before");
+              break;
+            }
+            if (i === rows.length - 1) {
+              target = rows.length - 1;
+              rows[i].classList.add("drop-after");
+            }
+          }
+          toIdx = target;
+        };
+
+        const finish = (commit) => {
+          handle.removeEventListener("pointermove", onMove);
+          handle.removeEventListener("pointerup", onUp);
+          handle.removeEventListener("pointercancel", onCancel);
+          row.classList.remove("dragging");
+          row.style.transform = "";
+          clearIndicators();
+          if (commit && toIdx !== fromIdx) {
+            onReorder(fromIdx, toIdx);
+          }
+        };
+
+        const onUp = () => finish(true);
+        const onCancel = () => finish(false);
+
+        handle.addEventListener("pointermove", onMove);
+        handle.addEventListener("pointerup", onUp);
+        handle.addEventListener("pointercancel", onCancel);
+      });
+    });
+  }
 
   function renderRailAndOverlays() {
     const rt = S.data.runtime;
@@ -18,7 +89,6 @@
     $("#nav-badge-nodes").textContent = String(enabledNodes);
 
     if (rt) {
-      $("#sidebar-subtitle").textContent = rt.mockMode ? ":2027 · 预览" : ":2027";
       const dot = $("#rail-status-dot");
       dot.className = "pulse-dot " + (rt.running ? "ok" : "err");
       $("#rail-status-text").textContent = rt.running ? `运行中 · ${P.formatSpeed(rt.downloadBps)}` : "已暂停";
@@ -59,6 +129,9 @@
       case "overview":
         renderOverview(root);
         break;
+      case "traffic":
+        renderTraffic(root);
+        break;
       case "nodes":
         renderNodesAndGroups(root);
         break;
@@ -68,6 +141,21 @@
       case "settings":
         renderSettings(root);
         break;
+    }
+  }
+
+  function siteLogoSVG(id) {
+    switch (id) {
+      case "bytedance":
+        return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="7" width="3" height="10" rx="1.5" fill="#325AB4"/><rect x="8.5" y="10" width="3" height="8" rx="1.5" fill="#2E86DE"/><rect x="14" y="6" width="3" height="11" rx="1.5" fill="#00C2D1"/><rect x="19" y="4" width="3" height="14" rx="1.5" fill="#38E4C7"/></svg>`;
+      case "cloudflare":
+        return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M17.6 15.8H6.5a3.5 3.5 0 0 1-.4-7A5.2 5.2 0 0 1 16 7.5a3.8 3.8 0 0 1 1.6 8.3Z" fill="#F38020"/><path d="M18.2 15.8h1.3a2.4 2.4 0 0 0 .2-4.8" stroke="#FAAE40" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+      case "youtube":
+        return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="4.2" fill="#FF0033"/><path d="M10 9.2L15.4 12L10 14.8V9.2Z" fill="#FFFFFF"/></svg>`;
+      case "claude":
+        return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><g stroke="#D97757" stroke-width="2.1" stroke-linecap="round"><path d="M12 3.2V20.8"/><path d="M3.2 12H20.8"/><path d="M5.8 5.8L18.2 18.2"/><path d="M18.2 5.8L5.8 18.2"/></g><circle cx="12" cy="12" r="2.2" fill="#D97757"/></svg>`;
+      default:
+        return `<svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/></svg>`;
     }
   }
 
@@ -84,18 +172,20 @@
     const matched = activeGroup ? P.matchNodesLocally(activeGroup, nodes) : [];
 
     const modeNames = { rule: "规则模式", global: "全局模式", direct: "直连模式" };
-    const hostMap = { baidu: "baidu.com", cloudflare: "1.1.1.1", google: "google.com", github: "github.com" };
+    const hostMap = { bytedance: "国内直连", cloudflare: "1.1.1.1", youtube: "youtube.com", claude: "anthropic.com" };
 
     const probeHTML = sites.length
       ? sites
           .map((s) => {
             const cls = !s.ok ? "err" : s.ms <= 120 ? "ok" : "warn";
             const bars = !s.ok ? "s1" : s.ms <= 60 ? "s4" : s.ms <= 125 ? "s3" : "s2";
-            const shortName = s.name.replace("海外连通 · ", "");
             return `
               <div class="probe-cell">
                 <div class="probe-top">
-                  <span class="probe-name">${P.escapeHTML(shortName)}</span>
+                  <div class="probe-title-wrap">
+                    <span class="site-logo">${siteLogoSVG(s.id)}</span>
+                    <span class="probe-name">${P.escapeHTML(s.name)}</span>
+                  </div>
                   <div class="signal-bars ${bars}" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
                 </div>
                 <div class="probe-bottom">
@@ -128,7 +218,7 @@
                 <div class="node-tile-left">
                   <span class="radio-mark" aria-hidden="true">${CHECK_SVG}</span>
                   <div class="node-tile-info">
-                    <div class="node-tile-name">${P.escapeHTML(n.name || n.tag)}</div>
+                    <div class="node-tile-name">${P.flagSVG(n.region, 16)}<span>${P.escapeHTML(n.name || n.tag)}</span></div>
                     <div class="node-tile-proto">${P.escapeHTML(n.protocol || "node")}</div>
                   </div>
                 </div>
@@ -203,7 +293,11 @@
         </div>
         <div class="node-grid">${nodeTilesHTML}</div>
       </section>
+
+      ${renderRoutingFlowHTML(st)}
     `;
+
+    bindRoutingFlowInteractions(root);
 
     $("#btn-power-toggle")?.addEventListener("click", async () => {
       const action = rt.running ? "stop" : "start";
@@ -264,6 +358,214 @@
     });
   }
 
+  // ==================== 1.5 Traffic (Minimalist SVG Sparkline + Top Rankings) ====================
+  function buildSmoothPath(pts) {
+    if (!pts.length) return "";
+    if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[Math.max(0, i - 1)];
+      const p1 = pts[i];
+      const p2 = pts[i + 1];
+      const p3 = pts[Math.min(pts.length - 1, i + 2)];
+      const cp1x = p1.x + (p2.x - p0.x) / 6;
+      const cp1y = p1.y + (p2.y - p0.y) / 6;
+      const cp2x = p2.x - (p3.x - p1.x) / 6;
+      const cp2y = p2.y - (p3.y - p1.y) / 6;
+      d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    }
+    return d;
+  }
+
+  function renderSparklineSVG(samples) {
+    const W = 760;
+    const H = 184;
+    const padL = 68;
+    const padR = 14;
+    const padT = 14;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const baseY = padT + plotH;
+
+    if (!samples || samples.length < 2) {
+      return `<div class="empty-state" style="padding:36px 16px"><p>正在采集实时速率样本…</p></div>`;
+    }
+
+    const maxVal = Math.max(
+      128 * 1024,
+      ...samples.map((s) => Math.max(s.down || 0, s.up || 0))
+    ) * 1.12;
+
+    const toPts = (key) =>
+      samples.map((s, i) => ({
+        x: padL + (i / (samples.length - 1)) * plotW,
+        y: baseY - ((s[key] || 0) / maxVal) * plotH
+      }));
+
+    const dlPts = toPts("down");
+    const ulPts = toPts("up");
+    const dlPath = buildSmoothPath(dlPts);
+    const ulPath = buildSmoothPath(ulPts);
+    const dlArea = `${dlPath} L ${dlPts[dlPts.length - 1].x.toFixed(1)} ${baseY} L ${dlPts[0].x.toFixed(1)} ${baseY} Z`;
+
+    const yTicks = [1, 0.5, 0].map((frac) => {
+      const y = padT + (1 - frac) * plotH;
+      const label = frac === 0 ? "0" : P.formatSpeed(maxVal * frac);
+      return `
+        <line class="spark-grid-line" x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" />
+        <text class="spark-axis-label" x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${P.escapeHTML(label)}</text>
+      `;
+    }).join("");
+
+    const xTickIndices = [0, Math.floor(samples.length / 2), samples.length - 1];
+    const xTicks = xTickIndices.map((idx, pos) => {
+      const x = padL + (idx / (samples.length - 1)) * plotW;
+      const anchor = pos === 0 ? "start" : pos === 2 ? "end" : "middle";
+      return `<text class="spark-axis-label" x="${x.toFixed(1)}" y="${H - 6}" text-anchor="${anchor}">${P.escapeHTML(samples[idx]?.time || "")}</text>`;
+    }).join("");
+
+    const lastDl = dlPts[dlPts.length - 1];
+    const lastUl = ulPts[ulPts.length - 1];
+
+    return `
+      <svg class="spark-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="实时下载上传速率走势图">
+        <defs>
+          <linearGradient id="spark-dl-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01" />
+          </linearGradient>
+        </defs>
+        ${yTicks}
+        ${xTicks}
+        <path d="${dlArea}" fill="url(#spark-dl-fill)" />
+        <path d="${dlPath}" fill="none" stroke="var(--accent)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="${ulPath}" fill="none" stroke="#7c6ef6" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity="0.88" />
+        <circle cx="${lastDl.x.toFixed(1)}" cy="${lastDl.y.toFixed(1)}" r="3.4" fill="var(--accent)" />
+        <circle cx="${lastUl.x.toFixed(1)}" cy="${lastUl.y.toFixed(1)}" r="2.8" fill="#7c6ef6" />
+      </svg>
+    `;
+  }
+
+  function renderRankListHTML(items, showFlags) {
+    if (!items || !items.length) {
+      return `<div class="empty-state" style="padding:26px 12px"><p>暂无活跃流量记录</p></div>`;
+    }
+    const maxTotal = Math.max(1, ...items.map((it) => (it.down || 0) + (it.up || 0)));
+    return `<div class="rank-list">${items
+      .map((it) => {
+        const total = (it.down || 0) + (it.up || 0);
+        const dlPct = Math.max(1, Math.min(100, ((it.down || 0) / maxTotal) * 100));
+        const ulPct = Math.max(0, Math.min(100 - dlPct, ((it.up || 0) / maxTotal) * 100));
+        const icon = showFlags
+          ? it.region
+            ? P.flagSVG(it.region, 15)
+            : `<span class="status-dot ok"></span>`
+          : "";
+        return `
+          <div class="rank-row">
+            <div class="rank-row-top">
+              <div class="rank-name ${showFlags ? "" : "mono"}">${icon}<span title="${P.escapeHTML(it.name)}">${P.escapeHTML(it.name)}</span></div>
+              <div class="rank-vals mono num">
+                <span>↓ ${P.formatBytes(it.down || 0)}</span>
+                <span>↑ ${P.formatBytes(it.up || 0)}</span>
+                <span class="rank-share">${(it.share || 0).toFixed(1)}%</span>
+              </div>
+            </div>
+            <div class="rank-bar-track">
+              <div class="rank-bar-dl" style="width:${dlPct.toFixed(1)}%"></div>
+              <div class="rank-bar-ul" style="width:${ulPct.toFixed(1)}%"></div>
+            </div>
+          </div>`;
+      })
+      .join("")}</div>`;
+  }
+
+  async function renderTraffic(root) {
+    const win = S.data.trafficWindow || "30m";
+    if (!S.data.traffic || S.data.traffic.window !== win) {
+      try {
+        S.data.traffic = await S.request(`/api/v1/traffic?window=${encodeURIComponent(win)}`);
+      } catch (e) {
+        S.toast(e.message, "err");
+      }
+    }
+    const tf = S.data.traffic || { window: win, totalDownload: 0, totalUpload: 0, activeConns: 0, samples: [], topProxies: [], topDomains: [] };
+    const rt = S.data.runtime || {};
+
+    root.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">流量</h1>
+          <p class="page-sub">实时速率趋势与主要出口 / 域名占比</p>
+        </div>
+        <div class="head-right">
+          <div class="segmented" role="tablist" aria-label="时间窗口">
+            <button class="seg-btn ${win === "5m" ? "active" : ""}" data-tf-win="5m" type="button">5 分钟</button>
+            <button class="seg-btn ${win === "30m" ? "active" : ""}" data-tf-win="30m" type="button">30 分钟</button>
+            <button class="seg-btn ${win === "1h" ? "active" : ""}" data-tf-win="1h" type="button">1 小时</button>
+          </div>
+          <button class="btn btn-secondary btn-sm" id="btn-tf-refresh" type="button">刷新</button>
+        </div>
+      </div>
+
+      <section class="sheet">
+        <div class="traffic-summary-row">
+          <div class="traffic-metrics mono num">
+            <div class="traffic-metric">
+              <span class="status-dot" style="background:var(--accent)"></span>
+              <span class="traffic-metric-label">下载</span>
+              <span class="traffic-metric-val">${P.formatSpeed(rt.downloadBps || 0)}</span>
+              <span class="small muted">(${P.formatBytes(tf.totalDownload || 0)})</span>
+            </div>
+            <div class="traffic-metric">
+              <span class="status-dot" style="background:#7c6ef6"></span>
+              <span class="traffic-metric-label">上传</span>
+              <span class="traffic-metric-val">${P.formatSpeed(rt.uploadBps || 0)}</span>
+              <span class="small muted">(${P.formatBytes(tf.totalUpload || 0)})</span>
+            </div>
+            <div class="traffic-metric">
+              <span class="traffic-metric-label">活跃连接</span>
+              <span class="traffic-metric-val">${tf.activeConns ?? rt.activeConns ?? 0}</span>
+            </div>
+          </div>
+        </div>
+        <div class="spark-wrap">${renderSparklineSVG(tf.samples)}</div>
+      </section>
+
+      <div class="traffic-rank-grid">
+        <section class="sheet">
+          <div class="sheet-head">
+            <span class="section-label">Top 出口节点</span>
+            <span class="small muted">下载蓝 · 上传紫</span>
+          </div>
+          ${renderRankListHTML(tf.topProxies, true)}
+        </section>
+        <section class="sheet">
+          <div class="sheet-head">
+            <span class="section-label">Top 域名</span>
+            <span class="small muted">按累计流量排序</span>
+          </div>
+          ${renderRankListHTML(tf.topDomains, false)}
+        </section>
+      </div>
+    `;
+
+    $$("[data-tf-win]", root).forEach((b) => {
+      b.addEventListener("click", async () => {
+        S.data.trafficWindow = b.dataset.tfWin;
+        S.data.traffic = null;
+        await renderTraffic(root);
+      });
+    });
+
+    $("#btn-tf-refresh", root)?.addEventListener("click", async () => {
+      S.data.traffic = null;
+      await renderTraffic(root);
+      S.toast("流量数据已刷新");
+    });
+  }
+
   // ==================== 2. Nodes & Groups (2 Sub-tabs + Right Inspector Sheet) ====================
   function renderNodesAndGroups(root) {
     const st = S.data.state;
@@ -282,7 +584,8 @@
           </div>
           ${
             subTab === "subs"
-              ? `<button class="btn btn-primary" id="btn-open-import" type="button">+ 添加订阅</button>`
+              ? `<button class="btn btn-secondary" id="btn-open-import-nodes" type="button">+ 导入节点</button>
+                 <button class="btn btn-primary" id="btn-open-import-sub" type="button">+ 添加订阅</button>`
               : `<button class="btn btn-primary" id="btn-new-group" type="button">+ 新建策略组</button>`
           }
         </div>
@@ -297,7 +600,8 @@
       });
     });
 
-    $("#btn-open-import")?.addEventListener("click", openImportModal);
+    $("#btn-open-import-sub")?.addEventListener("click", () => openImportModal("sub"));
+    $("#btn-open-import-nodes")?.addEventListener("click", () => openImportModal("nodes"));
     $("#btn-new-group")?.addEventListener("click", () => {
       const idx = st.groups.length;
       st.groups.push({
@@ -325,42 +629,98 @@
     const st = S.data.state;
     const subs = st.subscriptions || [];
     const nodes = st.nodes || [];
+    const ownNodes = nodes.filter((n) => !n.subId);
 
     if (!subs.length && !nodes.length) {
       container.innerHTML = `
         <section class="sheet empty-state">
-          <h3>还没有添加机场订阅</h3>
-          <p>支持 Clash YAML、Sing-box JSON、Base64 与分享链接。系统会自动过滤到期信息节点，并跳过 Honk 不支持的 SSR 协议。</p>
-          <button class="btn btn-primary" id="btn-empty-import" type="button">+ 导入第一个订阅</button>
+          <h3>还没有添加机场订阅或自有节点</h3>
+          <p>支持 Clash YAML、Surge INI、Sing-box JSON、Base64 与分享链接。系统会自动过滤到期信息节点，并跳过 Honk 不支持的 SSR / Snell。</p>
+          <div style="display:flex;gap:10px;margin-top:4px">
+            <button class="btn btn-secondary" id="btn-empty-import-nodes" type="button">+ 导入自有节点</button>
+            <button class="btn btn-primary" id="btn-empty-import-sub" type="button">+ 添加机场订阅</button>
+          </div>
         </section>
       `;
-      $("#btn-empty-import", container)?.addEventListener("click", openImportModal);
+      $("#btn-empty-import-sub", container)?.addEventListener("click", () => openImportModal("sub"));
+      $("#btn-empty-import-nodes", container)?.addEventListener("click", () => openImportModal("nodes"));
       return;
     }
 
-    const subRows = subs
+    const PLANE_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M21 16v-2l-8-5V3.5A1.5 1.5 0 0 0 11.5 2 1.5 1.5 0 0 0 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5Z"/></svg>`;
+
+    const subCards = subs
       .map((sub) => {
         const used = (sub.usedUploadBytes || 0) + (sub.usedDownloadBytes || 0);
         const total = sub.totalTrafficBytes || 0;
-        const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
-        const expire = sub.expireUnix > 0 ? new Date(sub.expireUnix * 1000).toLocaleDateString("zh-CN") : "长期有效";
-        const meta =
-          total > 0
-            ? `${P.maskURL(sub.url)} · 已用 ${P.formatBytes(used)} / ${P.formatBytes(total)} · 到期 ${expire}`
-            : `${P.maskURL(sub.url)} · 已过滤信息节点 ${sub.skippedInfo || 0} 条`;
+        const remain = Math.max(0, total - used);
+        const remainPct = total > 0 ? Math.max(2, Math.min(100, Math.round((remain / total) * 100))) : 0;
+        let host = sub.url;
+        try { host = new URL(sub.url).host; } catch { /* keep raw */ }
+        const daysLeft = sub.expireUnix > 0 ? Math.max(0, Math.ceil((sub.expireUnix * 1000 - Date.now()) / 86400000)) : -1;
+        const updatedText = sub.updatedAt ? new Date(sub.updatedAt).toLocaleString("zh-CN") : "-";
         return `
-          <div class="list-row">
-            <div class="row-main">
-              <div class="row-title">
-                <span>${P.escapeHTML(sub.name)}</span>
-                <span class="tag tag-accent num">${sub.nodeCount || 0} 节点</span>
+          <div class="sub-tower-card">
+            <div class="sub-tower-top">
+              <div class="sub-tower-id">
+                <div class="plane-badge" aria-hidden="true">${PLANE_SVG}</div>
+                <div>
+                  <div class="row-title">
+                    <span>${P.escapeHTML(sub.name)}</span>
+                    <span class="tag num">${sub.nodeCount || 0} 个节点</span>
+                    <span class="tag" style="background:var(--ok-soft);color:var(--ok)">已启用</span>
+                  </div>
+                  <div class="row-sub mono">${P.escapeHTML(host)}</div>
+                </div>
               </div>
-              <div class="row-sub mono">${P.escapeHTML(meta)}</div>
+              <div class="row-right">
+                <button class="btn btn-secondary btn-sm" data-sub-copy="${P.escapeHTML(sub.url)}" type="button">复制链接</button>
+                <button class="btn btn-secondary btn-sm" data-sub-refresh="${P.escapeHTML(sub.id)}" type="button">更新</button>
+                <button class="btn btn-danger-text btn-sm" data-sub-del="${P.escapeHTML(sub.id)}" type="button">删除</button>
+              </div>
             </div>
-            <div class="row-right">
-              ${total > 0 ? `<div class="progress-track" title="流量已用 ${pct}%"><div class="progress-fill" style="width:${pct}%"></div></div>` : ""}
-              <button class="btn btn-secondary btn-sm" data-sub-refresh="${P.escapeHTML(sub.id)}" type="button">更新</button>
-              <button class="btn btn-ghost btn-sm row-hover-btn" data-sub-del="${P.escapeHTML(sub.id)}" type="button">删除</button>
+            ${
+              total > 0
+                ? `<div>
+                     <div class="sub-tower-bar-meta num">
+                       <span>剩余 ${P.formatBytes(remain)}</span>
+                       <span>总流量 ${P.formatBytes(total)}</span>
+                     </div>
+                     <div class="sub-tower-track"><div class="sub-tower-fill" style="width:${remainPct}%"></div></div>
+                   </div>`
+                : ""
+            }
+            <div class="sub-tower-foot num">
+              <span>最近更新：${P.escapeHTML(updatedText)}</span>
+              <span>${daysLeft >= 0 ? `还剩 ${daysLeft} 天` : "长期有效"}</span>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    const ownCards = ownNodes
+      .map((n) => {
+        const pb = P.protoBadge(n.protocol);
+        const lat = n.udpOnly
+          ? `<span class="lat-badge">UDP</span>`
+          : n.alive && n.latencyMs > 0
+          ? `<span class="lat-badge mono num ${n.latencyMs <= 100 ? "ok" : "warn"}">${n.latencyMs} ms</span>`
+          : n.latencyMs === 0
+          ? `<span class="lat-badge err">超时</span>`
+          : "";
+        return `
+          <div class="own-node-card">
+            <div class="own-node-left">
+              <span class="proto-badge ${pb.cls}">${pb.letter}</span>
+              <div class="own-node-meta">
+                <div class="own-node-title">${P.flagSVG(n.region, 16)}<span>${P.escapeHTML(n.name)}</span></div>
+                <div class="own-node-sub mono">${P.escapeHTML((n.protocol || "").toUpperCase())} · ${P.escapeHTML(n.address)}:${n.port}</div>
+              </div>
+            </div>
+            <div class="row-right" style="gap:6px">
+              ${lat}
+              <button class="btn btn-secondary btn-sm" data-node-copy="${P.escapeHTML(n.uri || "")}" type="button">分享</button>
+              <button class="btn btn-ghost btn-sm" data-node-del="${P.escapeHTML(n.id)}" type="button" title="移除节点">✕</button>
             </div>
           </div>`;
       })
@@ -398,13 +758,16 @@
               : n.latencyMs === 0
               ? `<span class="lat-badge err">超时</span>`
               : `<span class="lat-badge">未测</span>`;
+            const sourceTag = n.subId ? "" : `<span class="tag tag-accent">自有</span>`;
             return `
               <div class="list-row">
                 <div class="row-main">
                   <div class="row-title">
+                    ${P.flagSVG(n.region, 16)}
                     <span>${P.escapeHTML(n.name)}</span>
                     <span class="tag">${P.escapeHTML((n.protocol || "").toUpperCase())}</span>
                     <span class="tag">${P.escapeHTML(n.region || "OTHER")}</span>
+                    ${sourceTag}
                   </div>
                   <div class="row-sub mono">${P.escapeHTML(n.address)}:${n.port}</div>
                 </div>
@@ -414,6 +777,7 @@
                     <input type="checkbox" data-node-toggle="${P.escapeHTML(n.id)}" ${n.enabled ? "checked" : ""} />
                     <span class="switch-slider"></span>
                   </label>
+                  <button class="btn btn-ghost btn-sm row-hover-btn" data-node-copy="${P.escapeHTML(n.uri || "")}" type="button">复制</button>
                   <button class="btn btn-ghost btn-sm row-hover-btn" data-node-del="${P.escapeHTML(n.id)}" type="button">移除</button>
                 </div>
               </div>`;
@@ -426,18 +790,31 @@
         subs.length
           ? `<div>
                <div class="sheet-head" style="margin-bottom:8px;padding:0 4px">
-                 <span class="section-label">已订阅机场</span>
-                 <span class="small muted">链接已自动脱敏</span>
+                 <span class="section-label">机场订阅</span>
+                 <span class="small muted num">${subs.length} 个来源</span>
                </div>
-               <div class="sheet-flush">${subRows}</div>
+               <div class="sheet-flush">${subCards}</div>
              </div>`
           : ""
       }
+
+      ${
+        ownNodes.length
+          ? `<div>
+               <div class="sheet-head" style="margin-bottom:8px;padding:0 4px">
+                 <span class="section-label">自有节点</span>
+                 <span class="small muted num">${ownNodes.length} 个</span>
+               </div>
+               <div class="own-node-grid">${ownCards}</div>
+             </div>`
+          : ""
+      }
+
       <div>
         <div class="sheet-head" style="margin-bottom:10px;padding:0 4px">
           <div class="filter-pills">${regionPills}</div>
           <div style="display:flex;align-items:center;gap:10px">
-            <input type="text" id="node-search-input" style="width:190px;min-height:32px;padding:5px 10px" placeholder="搜索节点…" value="${P.escapeHTML(S.data.nodeSearch)}" />
+            <input type="text" id="node-search-input" style="width:190px;min-height:32px;padding:5px 10px" placeholder="搜索节点、协议或地址…" value="${P.escapeHTML(S.data.nodeSearch)}" />
             <button class="text-action" id="btn-nodes-speedtest" type="button">测速</button>
           </div>
         </div>
@@ -460,6 +837,29 @@
       b.addEventListener("click", () => {
         S.data.nodeRegionFilter = b.dataset.regionPill;
         renderSubsSubTab(container);
+      });
+    });
+
+    $$("[data-sub-copy]", container).forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(b.dataset.subCopy);
+          S.toast("已复制订阅链接");
+        } catch {
+          S.toast("复制失败", "warn");
+        }
+      });
+    });
+
+    $$("[data-node-copy]", container).forEach((b) => {
+      b.addEventListener("click", async () => {
+        if (!b.dataset.nodeCopy) return;
+        try {
+          await navigator.clipboard.writeText(b.dataset.nodeCopy);
+          S.toast("已复制节点分享链接");
+        } catch {
+          S.toast("复制失败", "warn");
+        }
       });
     });
 
@@ -745,20 +1145,21 @@
     renderCurrentPage();
   }
 
-  // ==================== 3. Routing (3 Clean Sub-tabs, Zero Nested Cards) ====================
+  // ==================== 3. Routing (4 Clean Sub-tabs, Drag-to-Reorder + Source) ====================
   function renderRouting(root) {
     const subTab = S.data.routingSubTab;
     root.innerHTML = `
       <div class="page-head">
         <div>
           <h1 class="page-title">分流</h1>
-          <p class="page-sub">常用场景一键开关，自定义规则与加密 DNS 独立分页</p>
+          <p class="page-sub">常用场景与自定义规则均支持拖拽排序，支持导入配置与附加源码片段</p>
         </div>
         <div class="head-right">
           <div class="segmented" role="tablist">
             <button class="seg-btn ${subTab === "presets" ? "active" : ""}" data-rt-sub="presets" type="button">常用场景</button>
             <button class="seg-btn ${subTab === "rules" ? "active" : ""}" data-rt-sub="rules" type="button">自定义规则</button>
             <button class="seg-btn ${subTab === "dns" ? "active" : ""}" data-rt-sub="dns" type="button">DNS</button>
+            <button class="seg-btn ${subTab === "source" ? "active" : ""}" data-rt-sub="source" type="button">导入与源码</button>
           </div>
           ${subTab === "rules" ? `<button class="btn btn-primary" id="btn-add-rule" type="button">+ 添加规则</button>` : ""}
         </div>
@@ -773,12 +1174,462 @@
       });
     });
 
-    $("#btn-add-rule")?.addEventListener("click", openAddRuleModal);
+    $("#btn-add-rule")?.addEventListener("click", () => openRuleModal(-1));
 
     const body = $("#rt-sub-body", root);
     if (subTab === "presets") renderRoutingPresets(body);
     else if (subTab === "rules") renderRoutingRules(body);
-    else renderRoutingDNS(body);
+    else if (subTab === "dns") renderRoutingDNS(body);
+    else renderRoutingSource(body);
+  }
+
+  function resolveActiveNodeForGroup(group, nodes) {
+    const matched = P.matchNodesLocally(group, nodes);
+    if (!matched.length) return null;
+    if (group.selectedNode) {
+      const hit = matched.find((n) => n.tag === group.selectedNode || n.name === group.selectedNode);
+      if (hit) return hit;
+    }
+    const alive = matched.filter((n) => n.alive && n.latencyMs > 0).sort((a, b) => a.latencyMs - b.latencyMs);
+    return alive[0] || matched[0];
+  }
+
+  function renderRoutingFlowHTML(st) {
+    const r = st.routing || {};
+    const groups = st.groups || [];
+    const nodes = st.nodes || [];
+
+    const chains = [];
+    const pushProxyChain = (id, label, sub, groupName, badge) => {
+      const g = groups.find((x) => x.name === groupName) || groups[0];
+      const gName = g ? g.name : groupName || "proxy";
+      const matchedCount = g ? P.matchNodesLocally(g, nodes).length : 0;
+      const act = g ? resolveActiveNodeForGroup(g, nodes) : null;
+      const exitTitle = act ? act.name || act.tag : "未匹配节点";
+      const exitSub = act ? `${(act.protocol || "node").toUpperCase()} · ${act.alive && act.latencyMs > 0 ? act.latencyMs + " ms" : act.udpOnly ? "UDP" : "待测"}` : "请导入节点";
+      chains.push({
+        id,
+        label,
+        sub,
+        ruleBadge: badge,
+        kind: "proxy",
+        groupId: `grp:${gName}`,
+        groupTitle: gName,
+        groupSub: g ? `${g.policy} · ${matchedCount} 节点` : "策略组",
+        groupIndex: g ? groups.indexOf(g) : -1,
+        exitId: act ? `exit:${act.id}` : `exit:none:${gName}`,
+        exitTitle,
+        exitSub,
+        exitRegion: act ? act.region : "OTHER",
+        exitPill: "PROXY"
+      });
+    };
+
+    if (r.aiSplit) {
+      pushProxyChain("sc-ai", "AI 专项服务", "OpenAI · Claude · Gemini", r.aiGroup || "ai_service", "AI");
+    }
+    if (r.mediaSplit) {
+      pushProxyChain("sc-media", "国际流媒体", "Netflix · YouTube · Disney+", r.mediaGroup || "streaming", "流媒体");
+    }
+    pushProxyChain("sc-fallback", "默认海外流量", "全局规则兜底出口", r.fallback || "proxy", "兜底");
+    if (r.chinaDirect || r.privateDirect) {
+      chains.push({
+        id: "sc-direct",
+        label: "国内与局域网",
+        sub: [r.chinaDirect ? "大陆直连" : "", r.privateDirect ? "局域网" : "", r.steamDirect ? "Steam" : ""].filter(Boolean).join(" · "),
+        ruleBadge: "CN",
+        kind: "direct",
+        groupId: "grp:DIRECT",
+        groupTitle: "DIRECT",
+        groupSub: "原生直连策略",
+        groupIndex: -1,
+        exitId: "exit:wan-direct",
+        exitTitle: "本地宽带直连",
+        exitSub: `WAN · ${st.global?.wanInterface || "auto"}`,
+        exitRegion: "",
+        exitPill: "DIRECT"
+      });
+    }
+    if (r.blockAds) {
+      chains.push({
+        id: "sc-block",
+        label: "广告与追踪",
+        sub: "geosite:category-ads-all",
+        ruleBadge: "ADS",
+        kind: "block",
+        groupId: "grp:BLOCK",
+        groupTitle: "BLOCK",
+        groupSub: "内核级拦截",
+        groupIndex: -1,
+        exitId: "exit:drop",
+        exitTitle: "静默丢弃",
+        exitSub: "零延迟拦截",
+        exitRegion: "",
+        exitPill: "BLOCK"
+      });
+    }
+
+    const col1 = chains.map((c) => ({ id: c.id, title: c.label, sub: c.sub, badge: c.ruleBadge, kind: c.kind, chains: [c.id] }));
+    const grpMap = new Map();
+    const exitMap = new Map();
+    chains.forEach((c) => {
+      if (!grpMap.has(c.groupId)) {
+        grpMap.set(c.groupId, {
+          id: c.groupId,
+          title: c.groupTitle,
+          sub: c.groupSub,
+          kind: c.kind,
+          groupIndex: c.groupIndex,
+          chains: []
+        });
+      }
+      grpMap.get(c.groupId).chains.push(c.id);
+
+      if (!exitMap.has(c.exitId)) {
+        exitMap.set(c.exitId, {
+          id: c.exitId,
+          title: c.exitTitle,
+          sub: c.exitSub,
+          region: c.exitRegion,
+          pill: c.exitPill,
+          kind: c.kind,
+          chains: []
+        });
+      }
+      exitMap.get(c.exitId).chains.push(c.id);
+    });
+
+    const col2 = Array.from(grpMap.values());
+    const col3 = Array.from(exitMap.values());
+
+    const maxRows = Math.max(col1.length, col2.length, col3.length, 2);
+    const cardH = 44;
+    const gapY = 12;
+    const topPad = 32;
+    const botPad = 12;
+    const svgH = topPad + maxRows * cardH + (maxRows - 1) * gapY + botPad;
+    const svgW = 1080;
+    const cardW = 272;
+    const x1 = 20;
+    const x2 = 404;
+    const x3 = 788;
+
+    const layoutCol = (items, x) => {
+      const totalH = items.length * cardH + (items.length - 1) * gapY;
+      const startY = topPad + (svgH - topPad - botPad - totalH) / 2;
+      const map = new Map();
+      items.forEach((it, idx) => {
+        const y = startY + idx * (cardH + gapY);
+        map.set(it.id, { ...it, x, y, cy: y + cardH / 2 });
+      });
+      return map;
+    };
+
+    const pos1 = layoutCol(col1, x1);
+    const pos2 = layoutCol(col2, x2);
+    const pos3 = layoutCol(col3, x3);
+
+    const cubic = (ax, ay, bx, by) => {
+      const mx = (ax + bx) / 2;
+      return `M ${ax} ${ay} C ${mx} ${ay}, ${mx} ${by}, ${bx} ${by}`;
+    };
+
+    const edges = [];
+    const seen23 = new Set();
+    let edgeSeq = 0;
+    chains.forEach((c) => {
+      const a = pos1.get(c.id);
+      const b = pos2.get(c.groupId);
+      const e = pos3.get(c.exitId);
+      if (a && b) {
+        edgeSeq++;
+        const edgeCls = c.kind === "direct" ? "direct-edge" : c.kind === "block" ? "block-edge" : "rule-edge";
+        const pColor = c.kind === "direct" ? "#f59e0b" : c.kind === "block" ? "#ef4444" : "#7c6ef6";
+        edges.push({ id: `fe-${edgeSeq}`, path: cubic(a.x + cardW, a.cy, b.x, b.cy), edgeCls, pColor, chains: [c.id], dur: 1.2 + (edgeSeq % 3) * 0.14 });
+      }
+      const k23 = `${c.groupId}|${c.exitId}`;
+      if (b && e && !seen23.has(k23)) {
+        seen23.add(k23);
+        edgeSeq++;
+        const sharedChains = chains.filter((x) => x.groupId === c.groupId && x.exitId === c.exitId).map((x) => x.id);
+        const edgeCls = c.kind === "direct" ? "direct-edge" : c.kind === "block" ? "block-edge" : "proxy-edge";
+        const pColor = c.kind === "direct" ? "#f59e0b" : c.kind === "block" ? "#ef4444" : "#10b981";
+        edges.push({ id: `fe-${edgeSeq}`, path: cubic(b.x + cardW, b.cy, e.x, e.cy), edgeCls, pColor, chains: sharedChains, dur: 1.15 + (edgeSeq % 3) * 0.14 });
+      }
+    });
+
+    const trunc = (s, max) => (s && s.length > max ? s.slice(0, max - 1) + "…" : s || "");
+
+    const miniFlagSVG = (region, x, y) => {
+      const c = String(region || "").toUpperCase();
+      const map = {
+        HK: `<rect x="${x}" y="${y}" width="15" height="10.5" rx="2" fill="#DE2910"/><circle cx="${x + 7.5}" cy="${y + 5.25}" r="2.2" fill="#fff"/>`,
+        TW: `<rect x="${x}" y="${y}" width="15" height="10.5" rx="2" fill="#FE0000"/><rect x="${x}" y="${y}" width="7.5" height="5.25" rx="1" fill="#000095"/><circle cx="${x + 3.75}" cy="${y + 2.6}" r="1.4" fill="#fff"/>`,
+        JP: `<rect x="${x}" y="${y}" width="15" height="10.5" rx="2" fill="#fff" stroke="rgba(128,128,128,0.28)" stroke-width="0.6"/><circle cx="${x + 7.5}" cy="${y + 5.25}" r="2.8" fill="#BC002D"/>`,
+        SG: `<rect x="${x}" y="${y}" width="15" height="5.25" rx="1" fill="#EF3340"/><rect x="${x}" y="${y + 5.25}" width="15" height="5.25" rx="1" fill="#fff"/><circle cx="${x + 4.2}" cy="${y + 2.7}" r="1.6" fill="#fff"/>`,
+        US: `<rect x="${x}" y="${y}" width="15" height="10.5" rx="2" fill="#B22234"/><rect x="${x}" y="${y + 2.5}" width="15" height="1.5" fill="#fff"/><rect x="${x}" y="${y + 5.5}" width="15" height="1.5" fill="#fff"/><rect x="${x}" y="${y + 8.5}" width="15" height="1.5" fill="#fff"/><rect x="${x}" y="${y}" width="7" height="5.5" rx="1" fill="#3C3B6E"/>`,
+        KR: `<rect x="${x}" y="${y}" width="15" height="10.5" rx="2" fill="#fff" stroke="rgba(128,128,128,0.28)" stroke-width="0.6"/><circle cx="${x + 7.5}" cy="${y + 5.25}" r="2.5" fill="#CD2E3A"/>`,
+        DE: `<rect x="${x}" y="${y}" width="15" height="3.5" fill="#18181B"/><rect x="${x}" y="${y + 3.5}" width="15" height="3.5" fill="#DD0000"/><rect x="${x}" y="${y + 7}" width="15" height="3.5" fill="#FFCE00"/>`,
+        UK: `<rect x="${x}" y="${y}" width="15" height="10.5" rx="2" fill="#012169"/><path d="M${x + 7.5} ${y}v10.5M${x} ${y + 5.25}h15" stroke="#fff" stroke-width="2.4"/><path d="M${x + 7.5} ${y}v10.5M${x} ${y + 5.25}h15" stroke="#C8102E" stroke-width="1.2"/>`
+      };
+      return map[c] || "";
+    };
+
+    const drawNodes = (posMap, colNum) =>
+      Array.from(posMap.values())
+        .map((n) => {
+          let cls = "rule-node";
+          let iconBg = "rgba(124,110,246,0.16)";
+          let iconFg = "#7c6ef6";
+          let iconPath = `<circle cx="${n.x + 19}" cy="${n.y + 19.5}" r="2.1" stroke="#7c6ef6" stroke-width="1.4"/><circle cx="${n.x + 24}" cy="${n.y + 24.5}" r="2.1" stroke="#7c6ef6" stroke-width="1.4"/>`;
+
+          if (colNum === 2) {
+            cls = n.kind === "direct" ? "direct-node" : n.kind === "block" ? "block-node" : "group-node";
+            iconBg = n.kind === "direct" ? "rgba(245,158,11,0.16)" : n.kind === "block" ? "rgba(239,68,68,0.16)" : "rgba(59,130,246,0.16)";
+            iconFg = n.kind === "direct" ? "#f59e0b" : n.kind === "block" ? "#ef4444" : "#3b82f6";
+            iconPath = `<path d="M${n.x + 16} ${n.y + 19.5}l5-2.6 5 2.6-5 2.6-5-2.6zm0 3.6l5 2.6 5-2.6" stroke="${iconFg}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
+          } else if (colNum === 3) {
+            cls = n.kind === "direct" ? "direct-node" : n.kind === "block" ? "block-node" : "proxy-node";
+            iconBg = n.kind === "direct" ? "rgba(245,158,11,0.16)" : n.kind === "block" ? "rgba(239,68,68,0.16)" : "rgba(16,185,129,0.16)";
+            iconFg = n.kind === "direct" ? "#f59e0b" : n.kind === "block" ? "#ef4444" : "#10b981";
+            iconPath = `<rect x="${n.x + 16}" y="${n.y + 16.5}" width="10" height="4.2" rx="1.2" stroke="${iconFg}" stroke-width="1.3" fill="none"/><rect x="${n.x + 16}" y="${n.y + 22.5}" width="10" height="4.2" rx="1.2" stroke="${iconFg}" stroke-width="1.3" fill="none"/>`;
+          }
+
+          let topPill = "";
+          if (colNum === 1 && n.badge) {
+            const pw = Math.max(24, n.badge.length * 10 + 11);
+            topPill = `<rect x="${n.x + cardW - pw - 6}" y="${n.y - 7}" width="${pw}" height="14" rx="7" fill="#7c6ef6"/>
+              <text x="${n.x + cardW - pw / 2 - 6}" y="${n.y + 2.8}" text-anchor="middle" class="flow-pill-text" fill="#ffffff">${P.escapeHTML(n.badge)}</text>`;
+          } else if (colNum === 3 && n.pill) {
+            const pw = 44;
+            topPill = `<rect x="${n.x + (cardW - pw) / 2}" y="${n.y - 7}" width="${pw}" height="14" rx="7" fill="${iconFg}"/>
+              <text x="${n.x + cardW / 2}" y="${n.y + 2.8}" text-anchor="middle" class="flow-pill-text" fill="#ffffff">${P.escapeHTML(n.pill)}</text>`;
+          }
+
+          const hasFlag = colNum === 3 && n.region && miniFlagSVG(n.region, 0, 0);
+          const flagEl = hasFlag ? miniFlagSVG(n.region, n.x + 38, n.y + 10.5) : "";
+          const titleX = hasFlag ? n.x + 57 : n.x + 38;
+          const maxTitle = hasFlag ? 19 : 21;
+          const groupAttr = colNum === 2 && n.groupIndex >= 0 ? `data-flow-edit-group="${n.groupIndex}"` : "";
+          const portLeft = colNum > 1 ? `<circle cx="${n.x}" cy="${n.cy}" r="2.8" fill="${iconFg}"/>` : "";
+          const portRight = colNum < 3 ? `<circle cx="${n.x + cardW}" cy="${n.cy}" r="2.8" fill="${iconFg}"/>` : "";
+
+          return `
+            <g class="flow-node ${cls}" data-flow-chains="${P.escapeHTML(n.chains.join(","))}" ${groupAttr}>
+              <rect class="flow-node-rect" x="${n.x}" y="${n.y}" width="${cardW}" height="${cardH}" rx="10" />
+              <rect x="${n.x + 10}" y="${n.y + 11}" width="22" height="22" rx="6.5" fill="${iconBg}" />
+              ${iconPath}
+              ${flagEl}
+              <text class="flow-node-title" x="${titleX}" y="${n.y + 19.5}">${P.escapeHTML(trunc(n.title, maxTitle))}</text>
+              <text class="flow-node-sub" x="${n.x + 38}" y="${n.y + 34}">${P.escapeHTML(trunc(n.sub, 32))}</text>
+              ${portLeft}
+              ${portRight}
+              ${topPill}
+            </g>`;
+        })
+        .join("");
+
+    const edgesHTML = edges
+      .map(
+        (ed) => `
+          <path id="${ed.id}" class="flow-fiber-glow ${ed.edgeCls}" d="${ed.path}" data-flow-chains="${P.escapeHTML(ed.chains.join(","))}" />
+          <path class="flow-fiber-line ${ed.edgeCls}" d="${ed.path}" data-flow-chains="${P.escapeHTML(ed.chains.join(","))}" />
+          <circle class="flow-particle" r="2.7" fill="${ed.pColor}" filter="url(#flow-glow)" data-flow-chains="${P.escapeHTML(ed.chains.join(","))}">
+            <animateMotion dur="${ed.dur.toFixed(2)}s" repeatCount="indefinite" rotate="auto">
+              <mpath href="#${ed.id}" />
+            </animateMotion>
+          </circle>
+          <circle class="flow-particle" r="1.9" fill="${ed.pColor}" opacity="0.68" data-flow-chains="${P.escapeHTML(ed.chains.join(","))}">
+            <animateMotion dur="${ed.dur.toFixed(2)}s" begin="${(ed.dur / 2).toFixed(2)}s" repeatCount="indefinite" rotate="auto">
+              <mpath href="#${ed.id}" />
+            </animateMotion>
+          </circle>`
+      )
+      .join("");
+
+    return `
+      <section class="flow-card">
+        <div class="sheet-head" style="margin-bottom:0">
+          <div>
+            <span class="section-label" style="color:var(--ink)">节点流向拓扑</span>
+            <span class="small muted" style="margin-left:8px">悬停任意节点高亮完整链路，点击策略组直接编辑</span>
+          </div>
+          <div class="flow-legend">
+            <span class="flow-legend-item"><span class="status-dot" style="background:#7c6ef6"></span>规则匹配</span>
+            <span class="flow-legend-item"><span class="status-dot" style="background:#10b981"></span>代理出口</span>
+            <span class="flow-legend-item"><span class="status-dot" style="background:#f59e0b"></span>本地直连</span>
+            ${r.blockAds ? `<span class="flow-legend-item"><span class="status-dot err"></span>拦截</span>` : ""}
+          </div>
+        </div>
+        <div class="flow-canvas">
+          <svg class="flow-svg" id="routing-flow-svg" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Honk 分流节点流向图">
+            <defs>
+              <filter id="flow-glow" x="-80%" y="-80%" width="260%" height="260%">
+                <feGaussianBlur stdDeviation="2.2" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+            <text class="flow-col-title" x="${x1 + 4}" y="15">流量场景</text>
+            <text class="flow-col-title" x="${x2 + 4}" y="15">策略分组</text>
+            <text class="flow-col-title" x="${x3 + 4}" y="15">当前出口节点</text>
+            ${edgesHTML}
+            ${drawNodes(pos1, 1)}
+            ${drawNodes(pos2, 2)}
+            ${drawNodes(pos3, 3)}
+          </svg>
+        </div>
+      </section>
+    `;
+  }
+
+  function bindRoutingFlowInteractions(container) {
+    const svg = $("#routing-flow-svg", container);
+    if (!svg) return;
+    const allItems = $$("[data-flow-chains]", svg);
+
+    const setFocus = (chainSet) => {
+      if (!chainSet || chainSet.size === 0) {
+        svg.classList.remove("has-focus");
+        allItems.forEach((el) => el.classList.remove("active"));
+        return;
+      }
+      svg.classList.add("has-focus");
+      allItems.forEach((el) => {
+        const ids = (el.dataset.flowChains || "").split(",");
+        const hit = ids.some((id) => chainSet.has(id));
+        el.classList.toggle("active", hit);
+      });
+    };
+
+    $$(".flow-node", svg).forEach((node) => {
+      const chains = new Set((node.dataset.flowChains || "").split(",").filter(Boolean));
+      node.addEventListener("mouseenter", () => setFocus(chains));
+      node.addEventListener("mouseleave", () => setFocus(null));
+      node.addEventListener("click", () => {
+        if (node.dataset.flowEditGroup !== undefined) {
+          const idx = Number(node.dataset.flowEditGroup);
+          S.data.tab = "nodes";
+          S.data.nodesSubTab = "groups";
+          openGroupInspector(idx);
+        }
+      });
+    });
+  }
+
+  function getNormalizedScenarioOrder(r) {
+    const raw = Array.isArray(r.scenarioOrder) && r.scenarioOrder.length ? r.scenarioOrder : DEFAULT_SCENARIO_ORDER;
+    const seen = new Set();
+    const out = [];
+    raw.forEach((k) => {
+      if (DEFAULT_SCENARIO_ORDER.includes(k) && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    });
+    DEFAULT_SCENARIO_ORDER.forEach((k) => {
+      if (!seen.has(k)) out.push(k);
+    });
+    return out;
+  }
+
+  const SCENARIO_META = {
+    private: {
+      title: "局域网与私有地址直连",
+      sub: "自动放行内网设备与面板端口，防止环路失联",
+      key: "privateDirect",
+      defaultOutbound: "direct",
+      defaultDomains: ["geosite:private"],
+      defaultRawLines: [],
+      ipHint: "保留内网 IP 段（geoip:private）强制直连保护，避免局域网设备断联。",
+      suggestions: ["local", "lan", "home.arpa"]
+    },
+    ads: {
+      title: "广告域名拦截",
+      sub: "屏蔽常见追踪器与广告请求，保持页面清爽",
+      key: "blockAds",
+      defaultOutbound: "block",
+      defaultDomains: ["geosite:category-ads-all"],
+      defaultRawLines: [],
+      suggestions: ["doubleclick.net", "googlesyndication.com", "adservice.google.com"]
+    },
+    quic: {
+      title: "屏蔽海外 UDP 443（QUIC）",
+      sub: "迫使浏览器回退 TCP，提升视频加载稳定性",
+      key: "blockQuic",
+      defaultOutbound: "block",
+      defaultDomains: [],
+      defaultRawLines: ["l4proto(udp) && dport(443) && !dip(geoip: cn) -> block"],
+      suggestions: []
+    },
+    ai: {
+      title: "AI 服务专用分流",
+      sub: "OpenAI、Claude、Gemini 等大模型走指定非受限策略组",
+      key: "aiSplit",
+      groupKey: "aiGroup",
+      defaultOutbound: "ai_service",
+      defaultDomains: [
+        "openai.com",
+        "chatgpt.com",
+        "claude.ai",
+        "claude.com",
+        "anthropic.com",
+        "gemini.google.com",
+        "cursor.sh",
+        "cursor.com",
+        "geosite:openai",
+        "geosite:anthropic",
+        "geosite:google-gemini",
+        "geosite:category-ai-!cn"
+      ],
+      defaultRawLines: [],
+      suggestions: ["grok.com", "perplexity.ai", "copilot.microsoft.com", "poe.com"]
+    },
+    media: {
+      title: "国际流媒体解锁",
+      sub: "Netflix、YouTube、Disney+、Spotify 走指定流媒体策略组",
+      key: "mediaSplit",
+      groupKey: "mediaGroup",
+      defaultOutbound: "streaming",
+      defaultDomains: ["geosite:netflix", "geosite:disney", "geosite:youtube", "geosite:spotify", "geosite:bahamut"],
+      defaultRawLines: [],
+      suggestions: ["hbo.com", "twitch.tv", "tiktok.com", "primevideo.com"]
+    },
+    steam: {
+      title: "Steam 游戏下载直连",
+      sub: "Steam 国区 CDN 直连，不消耗节点流量",
+      key: "steamDirect",
+      defaultOutbound: "direct",
+      defaultDomains: ["geosite:steam@cn", "steamcontent.com"],
+      defaultRawLines: [],
+      suggestions: ["steampowered.com", "epicgames.com", "ea.com"]
+    },
+    china: {
+      title: "中国大陆直连",
+      sub: "国内网站、主流应用与大陆 IP 自动走本地宽带直连",
+      key: "chinaDirect",
+      defaultOutbound: "direct",
+      defaultDomains: [
+        "geosite:cn",
+        "geosite:apple-cn",
+        "geosite:category-games@cn",
+        "geosite:category-ai-cn",
+        "geosite:onedrive"
+      ],
+      defaultRawLines: [],
+      ipHint: "保留国内 IP 段（geoip:cn）直连兜底，保障微信通话与纯 IP 流量直连。",
+      suggestions: ["bilibili.com", "douyin.com", "xiaohongshu.com"]
+    }
+  };
+
+  function hasScenarioOverride(r, id) {
+    const ov = r?.scenarioOverrides?.[id];
+    if (!ov) return false;
+    return (Array.isArray(ov.domains) && ov.domains.length > 0) ||
+      (Array.isArray(ov.rawLines) && ov.rawLines.length > 0) ||
+      Boolean(ov.outbound && ov.outbound.trim());
   }
 
   function renderRoutingPresets(container) {
@@ -789,108 +1640,374 @@
         .map((g) => `<option value="${P.escapeHTML(g.name)}" ${g.name === sel ? "selected" : ""}>${P.escapeHTML(g.name)}</option>`)
         .join("");
 
+    const order = getNormalizedScenarioOrder(r);
+    const scenarioRows = order
+      .map((id, idx) => {
+        const m = SCENARIO_META[id];
+        if (!m) return "";
+        const isCustomized = hasScenarioOverride(r, id);
+        const isEditing = S.data.editingScenarioId === id;
+        const selVal = m.groupKey ? (r.scenarioOverrides?.[id]?.outbound || r[m.groupKey]) : "";
+        const selHTML = m.groupKey
+          ? `<select data-sc-grp="${m.groupKey}" data-sc-id="${id}" class="inline-select sc-inline-select">${groupOpts(selVal)}</select>`
+          : "";
+        return `
+          <div class="list-row clickable ${isEditing ? "selected-row" : ""}" data-sc-row="${id}">
+            <span class="drag-handle" title="按住上下拖动调整优先级" aria-label="拖动排序">${GRIP_SVG}</span>
+            <span class="rank-idx num">${idx + 1}</span>
+            <div class="row-main">
+              <div class="row-title">
+                <span>${P.escapeHTML(m.title)}</span>
+                ${isCustomized ? `<span class="tag tag-accent">已自定义</span>` : ""}
+              </div>
+              <div class="row-sub">${P.escapeHTML(m.sub)}</div>
+            </div>
+            <div class="row-right">
+              ${selHTML}
+              <label class="switch"><input type="checkbox" data-sc-chk="${m.key}" ${r[m.key] ? "checked" : ""} /><span class="switch-slider"></span></label>
+              ${CHEVRON_SVG}
+            </div>
+          </div>`;
+      })
+      .join("");
+
     container.innerHTML = `
+      <div>
+        <div class="sheet-head" style="margin-bottom:8px;padding:0 4px">
+          <span class="section-label">匹配优先级（按住 ≡ 拖动排序，点击任意场景编辑包含的域名与规则）</span>
+          <span class="small muted">自定义规则始终优先于下方场景</span>
+        </div>
+        <div class="sheet-flush" id="scenario-drag-list">${scenarioRows}</div>
+      </div>
+
       <div class="sheet-flush">
         <div class="list-row">
           <div class="row-main">
             <div class="row-title">默认兜底出口</div>
-            <div class="row-sub">未命中任何专项规则的海外流量将走此策略组</div>
+            <div class="row-sub">未命中以上任何规则的海外流量将走此策略组（始终位于最末）</div>
           </div>
           <div class="row-right">
             <select id="rt-fallback" class="inline-select">${groupOpts(r.fallback)}</select>
           </div>
         </div>
-        <div class="list-row">
-          <div class="row-main">
-            <div class="row-title">局域网与私有地址直连</div>
-            <div class="row-sub">自动放行内网设备与 :2027 面板端口，防止环路失联</div>
-          </div>
-          <div class="row-right">
-            <label class="switch"><input type="checkbox" id="rt-private" ${r.privateDirect ? "checked" : ""} /><span class="switch-slider"></span></label>
-          </div>
-        </div>
-        <div class="list-row">
-          <div class="row-main">
-            <div class="row-title">中国大陆直连</div>
-            <div class="row-sub">国内网站与 IP 自动走本地宽带直连</div>
-          </div>
-          <div class="row-right">
-            <label class="switch"><input type="checkbox" id="rt-cn" ${r.chinaDirect ? "checked" : ""} /><span class="switch-slider"></span></label>
-          </div>
-        </div>
-        <div class="list-row">
-          <div class="row-main">
-            <div class="row-title">AI 服务专用分流</div>
-            <div class="row-sub">OpenAI、Claude、Gemini 走指定非受限地区策略组</div>
-          </div>
-          <div class="row-right">
-            <select id="rt-ai-grp" class="inline-select">${groupOpts(r.aiGroup)}</select>
-            <label class="switch"><input type="checkbox" id="rt-ai" ${r.aiSplit ? "checked" : ""} /><span class="switch-slider"></span></label>
-          </div>
-        </div>
-        <div class="list-row">
-          <div class="row-main">
-            <div class="row-title">国际流媒体解锁</div>
-            <div class="row-sub">Netflix、YouTube、Disney+ 走指定流媒体策略组</div>
-          </div>
-          <div class="row-right">
-            <select id="rt-media-grp" class="inline-select">${groupOpts(r.mediaGroup)}</select>
-            <label class="switch"><input type="checkbox" id="rt-media" ${r.mediaSplit ? "checked" : ""} /><span class="switch-slider"></span></label>
-          </div>
-        </div>
-        <div class="list-row">
-          <div class="row-main">
-            <div class="row-title">Steam 游戏下载直连</div>
-            <div class="row-sub">Steam 国区 CDN 直连，不消耗节点流量</div>
-          </div>
-          <div class="row-right">
-            <label class="switch"><input type="checkbox" id="rt-steam" ${r.steamDirect ? "checked" : ""} /><span class="switch-slider"></span></label>
-          </div>
-        </div>
-        <div class="list-row">
-          <div class="row-main">
-            <div class="row-title">广告域名拦截</div>
-            <div class="row-sub">屏蔽常见追踪器与广告域名（geosite:category-ads-all）</div>
-          </div>
-          <div class="row-right">
-            <label class="switch"><input type="checkbox" id="rt-ads" ${r.blockAds ? "checked" : ""} /><span class="switch-slider"></span></label>
-          </div>
-        </div>
-        <div class="list-row">
-          <div class="row-main">
-            <div class="row-title">屏蔽海外 UDP 443（QUIC）</div>
-            <div class="row-sub">迫使浏览器回退 TCP，提升视频加载稳定性</div>
-          </div>
-          <div class="row-right">
-            <label class="switch"><input type="checkbox" id="rt-quic" ${r.blockQuic ? "checked" : ""} /><span class="switch-slider"></span></label>
-          </div>
-        </div>
       </div>
     `;
 
-    const bindChk = (id, key) => {
-      $(`#${id}`, container)?.addEventListener("change", (e) => {
-        S.data.state.routing[key] = e.target.checked;
+    $("#rt-fallback", container)?.addEventListener("change", (e) => {
+      S.data.state.routing.fallback = e.target.value;
+      S.markDirty();
+    });
+    $$("[data-sc-chk]", container).forEach((chk) => {
+      chk.addEventListener("change", () => {
+        S.data.state.routing[chk.dataset.scChk] = chk.checked;
         S.markDirty();
       });
-    };
-    const bindSel = (id, key) => {
-      $(`#${id}`, container)?.addEventListener("change", (e) => {
-        S.data.state.routing[key] = e.target.value;
+    });
+    $$("[data-sc-grp]", container).forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const val = sel.value;
+        S.data.state.routing[sel.dataset.scGrp] = val;
+        const sid = sel.dataset.scId;
+        if (sid && S.data.state.routing.scenarioOverrides?.[sid]) {
+          S.data.state.routing.scenarioOverrides[sid].outbound = val;
+        }
         S.markDirty();
+      });
+    });
+
+    $$("[data-sc-row]", container).forEach((row) => {
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".drag-handle, .switch, select, button")) return;
+        openScenarioInspector(row.dataset.scRow);
+      });
+    });
+
+    attachVerticalDragReorder($("#scenario-drag-list", container), "[data-sc-row]", (from, to) => {
+      const next = getNormalizedScenarioOrder(S.data.state.routing).slice();
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
+      S.data.state.routing.scenarioOrder = next;
+      S.markDirty();
+      renderRoutingPresets(container);
+      S.toast("场景匹配顺序已调整，点击「保存并应用」生效");
+    });
+  }
+
+  // Right Slide-Over Inspector Sheet for Editing Any Built-In Routing Scenario (Stitch-Calibrated)
+  function openScenarioInspector(id) {
+    const m = SCENARIO_META[id];
+    if (!m) return;
+    const st = S.data.state;
+    const r = st.routing;
+    S.data.editingScenarioId = id;
+    renderCurrentPage();
+
+    const existingOv = (r.scenarioOverrides && r.scenarioOverrides[id]) || {};
+    const currentOut = existingOv.outbound || (m.groupKey ? r[m.groupKey] : m.defaultOutbound) || m.defaultOutbound;
+    const draft = {
+      enabled: Boolean(r[m.key]),
+      outbound: currentOut,
+      domains: Array.isArray(existingOv.domains) && existingOv.domains.length
+        ? existingOv.domains.slice()
+        : (Array.isArray(existingOv.rawLines) && existingOv.rawLines.length ? [] : m.defaultDomains.slice()),
+      rawLines: Array.isArray(existingOv.rawLines) && existingOv.rawLines.length
+        ? existingOv.rawLines.slice()
+        : m.defaultRawLines.slice(),
+      bulkMode: false,
+      advOpen: Boolean((Array.isArray(existingOv.rawLines) && existingOv.rawLines.length > 0) || (id === "quic" && m.defaultDomains.length === 0))
+    };
+
+    const outbounds = [...(st.groups || []).map((g) => g.name), "direct", "direct(must)", "block"];
+    if (draft.outbound && !outbounds.includes(draft.outbound)) outbounds.unshift(draft.outbound);
+
+    const renderSheet = () => {
+      const root = $("#sheet-root");
+      const chipsHTML = draft.domains.length
+        ? draft.domains
+            .map(
+              (d, i) => `
+                <span class="domain-chip">
+                  <span>${P.escapeHTML(d)}</span>
+                  <button class="chip-del" data-sc-del-dom="${i}" type="button" aria-label="移除 ${P.escapeHTML(d)}">×</button>
+                </span>`
+            )
+            .join("")
+        : `<span class="small muted">当前未配置域名项${draft.rawLines.length ? "（使用下方原生表达式）" : ""}</span>`;
+
+      const availSuggestions = (m.suggestions || []).filter((s) => !draft.domains.includes(s));
+      const suggestHTML = availSuggestions.length
+        ? `<div class="quick-add-row">
+             <span>快捷添加：</span>
+             ${availSuggestions.map((s) => `<button class="quick-chip" data-sc-quick="${P.escapeHTML(s)}" type="button">+ ${P.escapeHTML(s)}</button>`).join("")}
+           </div>`
+        : "";
+
+      root.innerHTML = `
+        <div class="sheet-backdrop" id="sc-inspector-backdrop">
+          <aside class="inspector-sheet" role="dialog" aria-modal="true" aria-label="编辑场景规则">
+            <div class="inspector-head">
+              <div>
+                <h3 class="inspector-title">
+                  <span class="status-dot" style="background:var(--accent)"></span>
+                  <span>编辑场景 · ${P.escapeHTML(m.title)}</span>
+                </h3>
+                <p class="inspector-sub">配置此场景包含的服务范围与出口策略，主列表不暴露代码</p>
+              </div>
+              <button class="icon-close" id="btn-sc-close" type="button" aria-label="关闭">✕</button>
+            </div>
+
+            <div class="inspector-body">
+              <div>
+                <div class="inspector-section-head">
+                  <span class="section-label">基础属性</span>
+                </div>
+                <div class="inspector-group">
+                  <div class="inspector-row">
+                    <div>
+                      <div class="inspector-row-title">启用此场景</div>
+                      <div class="inspector-row-sub">关闭后规则将被跳过，继续向下匹配</div>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="sc-ed-enabled" ${draft.enabled ? "checked" : ""} /><span class="switch-slider"></span></label>
+                  </div>
+                  <div class="inspector-row">
+                    <div>
+                      <div class="inspector-row-title">出口策略</div>
+                      <div class="inspector-row-sub">命中此场景流量后的出站目标</div>
+                    </div>
+                    <select id="sc-ed-outbound" class="inline-select">
+                      ${outbounds.map((o) => `<option value="${P.escapeHTML(o)}" ${draft.outbound === o ? "selected" : ""}>${P.escapeHTML(o)}</option>`).join("")}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div class="inspector-section-head">
+                  <span class="section-label">包含的服务与域名（共 ${draft.domains.length} 项）</span>
+                  <button class="text-action" id="btn-sc-toggle-bulk" type="button">${draft.bulkMode ? "标签视图" : "批量编辑"}</button>
+                </div>
+                ${
+                  draft.bulkMode
+                    ? `<textarea id="sc-ed-bulk" class="code-editor" style="min-height:140px" placeholder="每行一个域名或 geosite 规则集，例如：&#10;openai.com&#10;claude.ai&#10;geosite:anthropic">${P.escapeHTML(draft.domains.join("\n"))}</textarea>
+                       <div class="adv-disclosure-hint">每行一项，支持普通域名（如 grok.com）或 geosite 规则集（如 geosite:openai）。</div>`
+                    : `<div class="domain-chips">${chipsHTML}</div>
+                       <div class="inline-add-bar">
+                         <input type="text" id="sc-ed-new-dom" placeholder="输入域名，如 grok.com 或 geosite:openai" />
+                         <button class="btn btn-primary btn-sm" id="btn-sc-add-dom" type="button" style="height:36px;padding:0 16px">添加</button>
+                       </div>
+                       ${suggestHTML}`
+                }
+                ${m.ipHint ? `<div class="adv-disclosure-hint" style="margin-top:8px">${P.escapeHTML(m.ipHint)}</div>` : ""}
+              </div>
+
+              <div>
+                <details class="adv-disclosure" id="sc-adv-details" ${draft.advOpen ? "open" : ""}>
+                  <summary>
+                    <span>${draft.advOpen ? "▾" : "▸"} 高级：原生 DAE 表达式（仅进阶使用）</span>
+                    <span class="small muted">${draft.advOpen ? "已展开" : "隐藏"}</span>
+                  </summary>
+                  <div class="adv-disclosure-body">
+                    <textarea id="sc-ed-raw" class="code-editor" style="min-height:92px" placeholder="可选，每行一条原生 Honk / DAE 语句，例如：&#10;l4proto(udp) && dport(443) && !dip(geoip: cn) -> block">${P.escapeHTML(draft.rawLines.join("\n"))}</textarea>
+                    <div class="adv-disclosure-hint">日常无需接触代码语法；填写后将随此场景一并编译（若省略箭头，会自动指向所选出口）。</div>
+                  </div>
+                </details>
+              </div>
+            </div>
+
+            <div class="inspector-foot">
+              <button class="btn btn-danger-text btn-sm" id="btn-sc-reset" type="button">恢复默认规则</button>
+              <div style="display:flex;gap:8px">
+                <button class="btn btn-ghost btn-sm" id="btn-sc-cancel" type="button">取消</button>
+                <button class="btn btn-primary btn-sm" id="btn-sc-save" type="button">保存并生效</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      `;
+
+      const close = () => closeScenarioInspector();
+      $("#btn-sc-close", root)?.addEventListener("click", close);
+      $("#btn-sc-cancel", root)?.addEventListener("click", close);
+      $("#sc-inspector-backdrop", root)?.addEventListener("click", (e) => {
+        if (e.target.id === "sc-inspector-backdrop") close();
+      });
+
+      $("#sc-ed-enabled", root)?.addEventListener("change", (e) => { draft.enabled = e.target.checked; });
+      $("#sc-ed-outbound", root)?.addEventListener("change", (e) => { draft.outbound = e.target.value; });
+
+      $("#btn-sc-toggle-bulk", root)?.addEventListener("click", () => {
+        draft.bulkMode = !draft.bulkMode;
+        renderSheet();
+      });
+
+      $("#sc-ed-bulk", root)?.addEventListener("input", (e) => {
+        draft.domains = e.target.value
+          .split(/[\r\n,，]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+      });
+
+      const addNewDomains = () => {
+        const inp = $("#sc-ed-new-dom", root);
+        const raw = (inp?.value || "").trim();
+        if (!raw) return;
+        const items = raw.split(/[\s,，]+/).map((s) => s.trim()).filter(Boolean);
+        let added = 0;
+        items.forEach((it) => {
+          if (!draft.domains.includes(it)) {
+            draft.domains.push(it);
+            added++;
+          }
+        });
+        if (added > 0) renderSheet();
+        else if (inp) inp.value = "";
+      };
+
+      $("#btn-sc-add-dom", root)?.addEventListener("click", addNewDomains);
+      $("#sc-ed-new-dom", root)?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addNewDomains();
+        }
+      });
+
+      $$("[data-sc-del-dom]", root).forEach((b) => {
+        b.addEventListener("click", () => {
+          draft.domains.splice(Number(b.dataset.scDelDom), 1);
+          renderSheet();
+        });
+      });
+
+      $$("[data-sc-quick]", root).forEach((b) => {
+        b.addEventListener("click", () => {
+          const val = b.dataset.scQuick;
+          if (val && !draft.domains.includes(val)) {
+            draft.domains.push(val);
+            renderSheet();
+          }
+        });
+      });
+
+      $("#sc-adv-details", root)?.addEventListener("toggle", (e) => {
+        draft.advOpen = e.currentTarget.open;
+        const label = e.currentTarget.querySelector("summary span:first-child");
+        const stateTag = e.currentTarget.querySelector("summary span:last-child");
+        if (label) label.textContent = `${draft.advOpen ? "▾" : "▸"} 高级：原生 DAE 表达式（仅进阶使用）`;
+        if (stateTag) stateTag.textContent = draft.advOpen ? "已展开" : "隐藏";
+      });
+
+      $("#sc-ed-raw", root)?.addEventListener("input", (e) => {
+        draft.rawLines = e.target.value
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+      });
+
+      $("#btn-sc-reset", root)?.addEventListener("click", async () => {
+        if (S.data.state.routing.scenarioOverrides) {
+          delete S.data.state.routing.scenarioOverrides[id];
+        }
+        if (m.groupKey) {
+          S.data.state.routing[m.groupKey] = m.defaultOutbound;
+        }
+        try {
+          S.data.previewDae = "";
+          await S.saveAndApply(`恢复场景默认规则：${m.title}`);
+          closeScenarioInspector();
+          S.toast(`「${m.title}」已恢复出厂默认规则`);
+        } catch (err) {
+          S.toast(err.message, "err");
+        }
+      });
+
+      $("#btn-sc-save", root)?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        S.data.state.routing[m.key] = draft.enabled;
+        if (m.groupKey) {
+          S.data.state.routing[m.groupKey] = draft.outbound;
+        }
+        if (!S.data.state.routing.scenarioOverrides) {
+          S.data.state.routing.scenarioOverrides = {};
+        }
+
+        const sameDomains =
+          draft.domains.length === m.defaultDomains.length &&
+          draft.domains.every((v, i) => v === m.defaultDomains[i]);
+        const sameRaw =
+          draft.rawLines.length === m.defaultRawLines.length &&
+          draft.rawLines.every((v, i) => v === m.defaultRawLines[i]);
+        const sameOut = draft.outbound === (m.groupKey ? S.data.state.routing[m.groupKey] : m.defaultOutbound);
+
+        if (sameDomains && sameRaw && sameOut) {
+          delete S.data.state.routing.scenarioOverrides[id];
+        } else {
+          S.data.state.routing.scenarioOverrides[id] = {
+            domains: draft.domains,
+            rawLines: draft.rawLines,
+            outbound: draft.outbound
+          };
+        }
+
+        try {
+          S.data.previewDae = "";
+          await S.saveAndApply(`更新分流场景：${m.title}`);
+          closeScenarioInspector();
+          S.toast(`场景「${m.title}」已保存并生效`);
+        } catch (err) {
+          S.toast(err.message, "err");
+          btn.disabled = false;
+        }
       });
     };
 
-    bindSel("rt-fallback", "fallback");
-    bindSel("rt-ai-grp", "aiGroup");
-    bindSel("rt-media-grp", "mediaGroup");
-    bindChk("rt-private", "privateDirect");
-    bindChk("rt-cn", "chinaDirect");
-    bindChk("rt-ai", "aiSplit");
-    bindChk("rt-media", "mediaSplit");
-    bindChk("rt-steam", "steamDirect");
-    bindChk("rt-ads", "blockAds");
-    bindChk("rt-quic", "blockQuic");
+    renderSheet();
+  }
+
+  function closeScenarioInspector() {
+    S.data.editingScenarioId = "";
+    $("#sheet-root").innerHTML = "";
+    renderCurrentPage();
   }
 
   function renderRoutingRules(container) {
@@ -899,7 +2016,9 @@
       ? rules
           .map(
             (rule, idx) => `
-          <div class="list-row">
+          <div class="list-row" data-rule-row="${idx}">
+            <span class="drag-handle" title="按住上下拖动调整优先级" aria-label="拖动排序">${GRIP_SVG}</span>
+            <span class="rank-idx num">${idx + 1}</span>
             <div class="row-main">
               <div class="row-title">
                 <span class="tag">${P.escapeHTML(rule.match)}</span>
@@ -910,7 +2029,8 @@
             </div>
             <div class="row-right">
               <label class="switch"><input type="checkbox" data-rule-toggle="${idx}" ${rule.enabled ? "checked" : ""} /><span class="switch-slider"></span></label>
-              <button class="btn btn-ghost btn-sm row-hover-btn" data-rule-del="${idx}" type="button">删除</button>
+              <button class="btn btn-secondary btn-sm" data-rule-edit="${idx}" type="button">编辑</button>
+              <button class="btn btn-danger-text btn-sm" data-rule-del="${idx}" type="button">删除</button>
             </div>
           </div>`
           )
@@ -920,7 +2040,19 @@
            <p>自定义规则优先级高于内置场景，适合为特定域名、内网 IP 或本机进程指定独立出口。</p>
          </div>`;
 
-    container.innerHTML = `<div class="sheet-flush">${rows}</div>`;
+    container.innerHTML = `
+      <div>
+        ${
+          rules.length
+            ? `<div class="sheet-head" style="margin-bottom:8px;padding:0 4px">
+                 <span class="section-label">自定义规则（自上而下优先匹配，按住 ≡ 上下拖动排序）</span>
+                 <span class="small muted num">共 ${rules.length} 条</span>
+               </div>`
+            : ""
+        }
+        <div class="sheet-flush" id="custom-rules-drag-list">${rows}</div>
+      </div>
+    `;
 
     $$("[data-rule-toggle]", container).forEach((chk) => {
       chk.addEventListener("change", () => {
@@ -928,12 +2060,144 @@
         S.markDirty();
       });
     });
+    $$("[data-rule-edit]", container).forEach((b) => {
+      b.addEventListener("click", () => openRuleModal(Number(b.dataset.ruleEdit)));
+    });
     $$("[data-rule-del]", container).forEach((b) => {
       b.addEventListener("click", () => {
         S.data.state.routing.customRules.splice(Number(b.dataset.ruleDel), 1);
         S.markDirty();
         renderRoutingRules(container);
       });
+    });
+
+    attachVerticalDragReorder($("#custom-rules-drag-list", container), "[data-rule-row]", (from, to) => {
+      const list = S.data.state.routing.customRules;
+      const [moved] = list.splice(from, 1);
+      list.splice(to, 0, moved);
+      S.markDirty();
+      renderRoutingRules(container);
+      S.toast("自定义规则顺序已调整");
+    });
+  }
+
+  async function renderRoutingSource(container) {
+    const r = S.data.state.routing;
+    if (!S.data.previewDae) {
+      try {
+        const res = await S.request("/api/v1/preview-dae");
+        S.data.previewDae = res.configDae || "";
+      } catch {
+        // non-fatal
+      }
+    }
+
+    container.innerHTML = `
+      <section class="sheet">
+        <div class="sheet-head">
+          <span class="section-label">导入配置与备份恢复</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <input type="file" id="cfg-file-input" accept=".dae,.json,.txt" class="hidden" />
+            <button class="btn btn-secondary btn-sm" id="btn-cfg-pick" type="button">选择 .dae / .json 文件</button>
+            <button class="btn btn-secondary btn-sm" id="btn-cfg-export" type="button">导出备份 (.json)</button>
+            <button class="btn btn-primary btn-sm" id="btn-cfg-import" type="button">执行导入</button>
+          </div>
+        </div>
+        <div class="import-bar">
+          <span class="source-file-name" id="cfg-file-label">导入 .dae 时仅安全提取订阅与自有节点，不覆盖现有分流开关；导入 .json 可恢复完整备份。</span>
+        </div>
+        <textarea id="cfg-import-text" class="code-editor" style="min-height:96px" placeholder="可直接点击上方选择文件，或在此粘贴 .dae 配置 / HonkLoom JSON 备份内容…"></textarea>
+      </section>
+
+      <section class="sheet">
+        <div class="sheet-head">
+          <div>
+            <span class="section-label">自定义附加 DAE 分流片段</span>
+            <span class="small muted" style="margin-left:8px">注入在内置场景之前，切换界面开关不会被覆盖</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button class="btn btn-secondary btn-sm" id="btn-src-validate" type="button">校验配置</button>
+          </div>
+        </div>
+        <textarea id="raw-routing-snippet" class="code-editor" placeholder="# 示例（每行一条原生 Honk / DAE 分流语句）：&#10;domain(suffix:example.org) -> proxy&#10;dip(10.8.0.0/24) -> direct">${P.escapeHTML(r.rawRoutingSnippet || "")}</textarea>
+      </section>
+
+      <section class="sheet">
+        <div class="sheet-head">
+          <span class="section-label">实时生成的完整 config.dae（只读）</span>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button class="text-action" id="btn-src-refresh" type="button">刷新预览</button>
+            <button class="btn btn-secondary btn-sm" id="btn-src-copy" type="button">复制配置</button>
+          </div>
+        </div>
+        <pre class="code-preview" id="src-dae-preview">${P.escapeHTML(S.data.previewDae || "# 点击「刷新预览」查看完整编译结果")}</pre>
+      </section>
+    `;
+
+    $("#btn-cfg-pick", container)?.addEventListener("click", () => $("#cfg-file-input", container)?.click());
+    $("#cfg-file-input", container)?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      $("#cfg-import-text", container).value = text;
+      $("#cfg-file-label", container).textContent = `已载入文件：${file.name}（${P.formatBytes(file.size)}），点击「执行导入」生效`;
+    });
+
+    $("#btn-cfg-export", container)?.addEventListener("click", () => {
+      window.location.href = "/api/v1/config/export";
+      S.toast("已开始下载 JSON 备份");
+    });
+
+    $("#btn-cfg-import", container)?.addEventListener("click", async (e) => {
+      const content = ($("#cfg-import-text", container)?.value || "").trim();
+      if (!content) {
+        S.toast("请先选择文件或粘贴配置内容", "warn");
+        return;
+      }
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await S.request("/api/v1/config/import", {
+          method: "POST",
+          body: JSON.stringify({ kind: "auto", content })
+        });
+        S.data.state = res.state;
+        S.data.previewDae = "";
+        S.toast(res.summary || "导入成功");
+        renderCurrentPage();
+      } catch (err) {
+        S.toast(err.message, "err");
+        btn.disabled = false;
+      }
+    });
+
+    $("#raw-routing-snippet", container)?.addEventListener("input", (e) => {
+      S.data.state.routing.rawRoutingSnippet = e.target.value;
+      S.markDirty();
+    });
+
+    $("#btn-src-validate", container)?.addEventListener("click", runConfigValidate);
+
+    $("#btn-src-refresh", container)?.addEventListener("click", async () => {
+      try {
+        if (S.data.dirty) await S.saveState();
+        const res = await S.request("/api/v1/preview-dae");
+        S.data.previewDae = res.configDae || "";
+        const pre = $("#src-dae-preview", container);
+        if (pre) pre.textContent = S.data.previewDae;
+        S.toast("config.dae 预览已更新");
+      } catch (e) {
+        S.toast(e.message, "err");
+      }
+    });
+
+    $("#btn-src-copy", container)?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(S.data.previewDae || "");
+        S.toast("已复制 config.dae");
+      } catch {
+        S.toast("复制失败", "warn");
+      }
     });
   }
 
@@ -979,7 +2243,7 @@
     bind("dns-ecs", "clientSubnet");
   }
 
-  // ==================== 4. Settings (3 Crisp Sub-tabs — One Screen Each) ====================
+  // ==================== 4. Settings (4 Crisp Sub-tabs — One Screen Each) ====================
   async function renderSettings(root) {
     const subTab = S.data.settingsSubTab;
     const doc = S.data.doctor || { checks: [], interfaces: [] };
@@ -993,6 +2257,7 @@
         <div class="head-right">
           <div class="segmented" role="tablist">
             <button class="seg-btn ${subTab === "doctor" ? "active" : ""}" data-set-sub="doctor" type="button">系统体检</button>
+            <button class="seg-btn ${subTab === "updates" ? "active" : ""}" data-set-sub="updates" type="button">数据与更新</button>
             <button class="seg-btn ${subTab === "advanced" ? "active" : ""}" data-set-sub="advanced" type="button">高级选项</button>
             <button class="seg-btn ${subTab === "history" ? "active" : ""}" data-set-sub="history" type="button">快照与日志</button>
           </div>
@@ -1010,48 +2275,63 @@
 
     const body = $("#set-sub-body", root);
     if (subTab === "doctor") renderSettingsDoctor(body);
+    else if (subTab === "updates") await renderSettingsUpdates(body);
     else if (subTab === "advanced") renderSettingsAdvanced(body);
     else await renderSettingsHistory(body);
   }
 
   function renderSettingsDoctor(container) {
     const doc = S.data.doctor || { checks: [] };
-    const checks = doc.checks || [];
-    const issueCount = checks.filter((c) => c.status !== "ok").length;
+    const rt = S.data.runtime || {};
+    const allChecks = doc.checks || [];
+    const coreCheck = allChecks.find((c) => c.id === "core");
+    const gridChecks = allChecks.filter((c) => c.id !== "core").slice(0, 6);
 
-    const rows = checks
+    const tiles = gridChecks
       .map(
         (c) => `
-        <div class="list-row">
-          <div class="row-main">
-            <div class="row-title">${P.escapeHTML(c.title)}</div>
-            ${c.hint ? `<div class="row-sub">${P.escapeHTML(c.hint)}</div>` : ""}
-            ${
-              c.fixCmd
-                ? `<div class="fix-inline"><span>${P.escapeHTML(c.fixCmd)}</span><button class="text-action" style="padding:2px 5px" data-copy="${P.escapeHTML(c.fixCmd)}" type="button">复制</button></div>`
-                : ""
-            }
-          </div>
-          <div class="doctor-row-right">
-            <span class="small ${c.status === "ok" ? "muted" : ""}" style="${c.status === "warn" ? "color:var(--warn)" : c.status === "err" ? "color:var(--err)" : ""}">${P.escapeHTML(c.value)}</span>
+        <div class="doctor-tile ${c.status === "warn" ? "warn" : c.status === "err" ? "err" : ""}">
+          <div class="doctor-tile-head">
             <span class="status-dot ${c.status === "err" ? "err" : c.status === "warn" ? "warn" : "ok"}"></span>
+            <span>${P.escapeHTML(c.title)}</span>
           </div>
+          <div class="doctor-tile-val">${P.escapeHTML(c.value)}</div>
+          ${c.hint ? `<div class="doctor-tile-hint">${P.escapeHTML(c.hint)}</div>` : ""}
+          ${
+            c.fixCmd
+              ? `<div class="fix-inline"><span>${P.escapeHTML(c.fixCmd)}</span><button class="text-action" style="padding:1px 4px" data-copy="${P.escapeHTML(c.fixCmd)}" type="button">复制</button></div>`
+              : ""
+          }
         </div>`
       )
       .join("");
 
     container.innerHTML = `
-      <div class="sheet-head" style="margin-bottom:-6px;padding:0 4px">
-        <span class="section-label">${issueCount === 0 ? "全部检查通过，运行环境健康" : `发现 ${issueCount} 项需要注意的环境提示`}</span>
-        <div style="display:flex;gap:10px">
-          <button class="text-action" id="btn-set-restart" type="button">重启核心</button>
-          <button class="text-action" id="btn-rerun-doctor" type="button">重新体检</button>
+      <section class="sheet">
+        <div class="sheet-head">
+          <div>
+            <div class="section-label" style="color:var(--ink);font-size:14.5px">系统检查与配置校验</div>
+            <div class="small muted mono" style="margin-top:3px">
+              核心版本 ${P.escapeHTML(coreCheck ? coreCheck.value : rt.coreVersion || "honk-core")} · 面板 ${P.escapeHTML(rt.panelVersion || "v0.1.0")}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-secondary btn-sm" id="btn-rerun-doctor" type="button">运行系统检查</button>
+            <button class="btn btn-secondary btn-sm" id="btn-doc-validate" type="button">校验配置</button>
+            <button class="btn btn-ghost btn-sm" id="btn-set-restart" type="button">重启核心</button>
+          </div>
         </div>
-      </div>
-      <div class="sheet-flush">${rows}</div>
+
+        <div class="doctor-grid">${tiles}</div>
+
+        <div class="doctor-foot">
+          <span>检查 Honk 系统组件并校验配置，不改写文件。</span>
+        </div>
+      </section>
     `;
 
     $("#btn-set-restart", container)?.addEventListener("click", () => runRuntimeAction("restart", "Honk 核心已重启"));
+    $("#btn-doc-validate", container)?.addEventListener("click", runConfigValidate);
     $("#btn-rerun-doctor", container)?.addEventListener("click", async () => {
       try {
         S.data.doctor = await S.request("/api/v1/doctor");
@@ -1073,25 +2353,310 @@
     });
   }
 
+  async function renderSettingsUpdates(container) {
+    if (!S.data.geo) {
+      try {
+        S.data.geo = await S.request("/api/v1/geodata/status");
+      } catch {
+        // non-fatal
+      }
+    }
+    if (!S.data.updates) {
+      try {
+        S.data.updates = await S.request("/api/v1/updates/check");
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const geoCfg = S.data.state.geoData || (S.data.state.geoData = { preset: "loyalsoldier", autoUpdate: true, autoUpdateHours: 168 });
+    const geo = S.data.geo || { dir: "/usr/share/v2ray", geoip: { name: "geoip.dat" }, geosite: { name: "geosite.dat" } };
+    const upd = S.data.updates || {
+      checkedAt: "-",
+      panel: { name: "HonkLoom", installed: S.data.runtime?.panelVersion || "v0.1.0", latest: S.data.runtime?.panelVersion || "v0.1.0", hasUpdate: false, releaseUrl: "https://github.com/kenzok8/HonkLoom/releases", channelNote: "支持在线检测与 SHA-256 校验升级" },
+      core: { name: "honk-core", installed: S.data.runtime?.coreVersion || "honk-core", latest: S.data.runtime?.coreVersion || "honk-core", hasUpdate: false, releaseUrl: "https://github.com/daeuniverse/honk/releases", channelNote: "Linux 6.12+ 官方通道（6.6 兼容核由发行版包提供）" }
+    };
+
+    const renderGeoRow = (file, target, desc) => `
+      <div class="list-row">
+        <div class="row-main">
+          <div class="row-title">
+            <span class="status-dot ${file.exists ? "ok" : "err"}"></span>
+            <span class="mono">${P.escapeHTML(file.name)}</span>
+            <span class="tag">${file.exists ? "已就绪" : "缺失"}</span>
+            ${file.sizeBytes ? `<span class="tag num">${P.formatBytes(file.sizeBytes)}</span>` : ""}
+          </div>
+          <div class="row-sub">${P.escapeHTML(desc)}${file.updatedAt ? ` · 更新于 ${P.escapeHTML(file.updatedAt)}` : ""}</div>
+        </div>
+        <div class="row-right">
+          <button class="btn btn-secondary btn-sm" data-geo-upd="${target}" type="button">更新</button>
+        </div>
+      </div>`;
+
+    container.innerHTML = `
+      <div class="update-grid">
+        <section class="sheet update-card">
+          <div class="sheet-head" style="margin-bottom:0">
+            <div>
+              <div class="section-label" style="color:var(--ink);font-size:14px">HonkLoom 面板</div>
+              <div class="small muted">${P.escapeHTML(upd.panel.channelNote || "")}</div>
+            </div>
+            <span class="tag ${upd.panel.hasUpdate ? "tag-accent" : ""}" style="${upd.panel.hasUpdate ? "" : "background:var(--ok-soft);color:var(--ok)"}">
+              ${upd.panel.hasUpdate ? "发现新版本" : "已是最新"}
+            </span>
+          </div>
+          <div class="update-meta-line mono num">
+            <span>当前版本：${P.escapeHTML(upd.panel.installed)}</span>
+            <span class="muted">最新：${P.escapeHTML(upd.panel.latest)}</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <span class="small muted num">上次检测：${P.escapeHTML(upd.checkedAt || "-")}</span>
+            <div style="display:flex;gap:8px">
+              <a class="btn btn-ghost btn-sm" href="${P.escapeHTML(upd.panel.releaseUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">Releases</a>
+              <button class="btn btn-secondary btn-sm" id="btn-check-updates" type="button">检测更新</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="sheet update-card">
+          <div class="sheet-head" style="margin-bottom:0">
+            <div>
+              <div class="section-label" style="color:var(--ink);font-size:14px">honk-core 内核</div>
+              <div class="small muted">${P.escapeHTML(upd.core.channelNote || "")}</div>
+            </div>
+            <span class="tag ${upd.core.hasUpdate ? "tag-accent" : ""}" style="${upd.core.hasUpdate ? "" : "background:var(--ok-soft);color:var(--ok)"}">
+              ${upd.core.hasUpdate ? "可升级" : "已对齐"}
+            </span>
+          </div>
+          <div class="update-meta-line mono num">
+            <span>当前核心：${P.escapeHTML(upd.core.installed)}</span>
+            <span class="muted">上游：${P.escapeHTML(upd.core.latest)}</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <span class="small muted">通过发行版包或二进制替换升级</span>
+            <div style="display:flex;gap:8px">
+              <a class="btn btn-ghost btn-sm" href="${P.escapeHTML(upd.core.releaseUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">上游发布页</a>
+              <button class="btn btn-secondary btn-sm" id="btn-check-core" type="button">检查内核</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="sheet">
+        <div class="sheet-head">
+          <div>
+            <div class="section-label" style="color:var(--ink);font-size:14px">GeoIP / GeoSite 分流数据库</div>
+            <div class="small muted mono" style="margin-top:2px">目录：${P.escapeHTML(geo.dir || "/usr/share/v2ray")}</div>
+          </div>
+          <button class="btn btn-primary btn-sm" data-geo-upd="all" type="button">立即更新全部</button>
+        </div>
+
+        <div class="sheet-flush" style="box-shadow:none;border:1px solid var(--divider)">
+          ${renderGeoRow(geo.geoip || { name: "geoip.dat" }, "geoip", "中国大陆与海外 IP 段归属库")}
+          ${renderGeoRow(geo.geosite || { name: "geosite.dat" }, "geosite", "流媒体、AI、广告与国内域名分流库")}
+        </div>
+
+        <details class="geo-details" id="geo-details" ${S.data.geoDetailsOpen ? "open" : ""}>
+          <summary class="geo-summary">数据源与自动更新设置 ▾</summary>
+          <div class="geo-details-body">
+            <div class="form-grid">
+              <label class="field">
+                <span>规则数据源</span>
+                <select id="geo-preset">
+                  <option value="loyalsoldier" ${geoCfg.preset === "loyalsoldier" ? "selected" : ""}>Loyalsoldier 增强规则库（推荐）</option>
+                  <option value="v2fly" ${geoCfg.preset === "v2fly" ? "selected" : ""}>v2fly 官方规则库</option>
+                  <option value="custom" ${geoCfg.preset === "custom" ? "selected" : ""}>自定义下载地址</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>自动更新周期</span>
+                <select id="geo-interval">
+                  <option value="24" ${Number(geoCfg.autoUpdateHours) === 24 ? "selected" : ""}>每 24 小时</option>
+                  <option value="168" ${Number(geoCfg.autoUpdateHours || 168) === 168 ? "selected" : ""}>每 7 天（推荐）</option>
+                  <option value="336" ${Number(geoCfg.autoUpdateHours) === 336 ? "selected" : ""}>每 14 天</option>
+                  <option value="0" ${Number(geoCfg.autoUpdateHours) === 0 ? "selected" : ""}>仅手动更新</option>
+                </select>
+              </label>
+              ${
+                geoCfg.preset === "custom"
+                  ? `<label class="field full">
+                       <span>自定义 geoip.dat 下载地址</span>
+                       <input type="url" id="geo-ip-url" value="${P.escapeHTML(geoCfg.geoipUrl || "")}" placeholder="https://.../geoip.dat" />
+                     </label>
+                     <label class="field full">
+                       <span>自定义 geosite.dat 下载地址</span>
+                       <input type="url" id="geo-site-url" value="${P.escapeHTML(geoCfg.geositeUrl || "")}" placeholder="https://.../geosite.dat" />
+                     </label>`
+                  : ""
+              }
+            </div>
+          </div>
+        </details>
+      </section>
+    `;
+
+    const doCheckUpdates = async (btn) => {
+      if (btn) btn.disabled = true;
+      try {
+        S.data.updates = await S.request("/api/v1/updates/check");
+        S.toast("版本检测已完成");
+        await renderSettingsUpdates(container);
+      } catch (e) {
+        S.toast(e.message, "err");
+        if (btn) btn.disabled = false;
+      }
+    };
+    $("#btn-check-updates", container)?.addEventListener("click", (e) => doCheckUpdates(e.currentTarget));
+    $("#btn-check-core", container)?.addEventListener("click", (e) => doCheckUpdates(e.currentTarget));
+
+    $$("[data-geo-upd]", container).forEach((b) => {
+      b.addEventListener("click", async () => {
+        const target = b.dataset.geoUpd;
+        b.disabled = true;
+        const origText = b.textContent;
+        b.textContent = "更新中…";
+        try {
+          if (S.data.dirty) await S.saveState();
+          const res = await S.request("/api/v1/geodata/update", {
+            method: "POST",
+            body: JSON.stringify({ target })
+          });
+          S.data.geo = res.geo;
+          S.data.state = res.state;
+          S.toast(target === "all" ? "GeoIP / GeoSite 已全部更新" : `${target}.dat 已更新`);
+          await renderSettingsUpdates(container);
+        } catch (e) {
+          S.toast(e.message, "err");
+          b.disabled = false;
+          b.textContent = origText;
+        }
+      });
+    });
+
+    $("#geo-details", container)?.addEventListener("toggle", (e) => {
+      S.data.geoDetailsOpen = e.currentTarget.open;
+    });
+
+    $("#geo-preset", container)?.addEventListener("change", (e) => {
+      S.data.state.geoData.preset = e.target.value;
+      S.data.geoDetailsOpen = true;
+      S.markDirty();
+      renderSettingsUpdates(container);
+    });
+    $("#geo-interval", container)?.addEventListener("change", (e) => {
+      const hrs = parseInt(e.target.value, 10) || 0;
+      S.data.state.geoData.autoUpdateHours = hrs;
+      S.data.state.geoData.autoUpdate = hrs > 0;
+      S.markDirty();
+    });
+    $("#geo-ip-url", container)?.addEventListener("change", (e) => {
+      S.data.state.geoData.geoipUrl = e.target.value.trim();
+      S.markDirty();
+    });
+    $("#geo-site-url", container)?.addEventListener("change", (e) => {
+      S.data.state.geoData.geositeUrl = e.target.value.trim();
+      S.markDirty();
+    });
+  }
+
   function renderSettingsAdvanced(container) {
     const st = S.data.state;
     const g = st.global;
-    const doc = S.data.doctor || { interfaces: ["br-lan"] };
+    const doc = S.data.doctor || { interfaces: ["br-lan"], netInterfaces: [] };
+    const netIfaces =
+      Array.isArray(doc.netInterfaces) && doc.netInterfaces.length
+        ? doc.netInterfaces
+        : (doc.interfaces || ["br-lan"]).map((name) => ({ name, ipv4: "", up: true, kind: name.startsWith("br-") ? "bridge" : "ethernet" }));
+
+    const currentLans = (g.lanInterfaces || []).map((s) => s.trim()).filter(Boolean);
+    const inferredRole = g.deployRole || (currentLans.length === 0 ? "local" : currentLans.includes("br-lan") ? "router" : "gateway");
+    const role = inferredRole;
+    const wanVal = (g.wanInterface || "auto").trim() || "auto";
+
+    const knownNames = new Set(netIfaces.map((x) => x.name));
+    const extraLans = currentLans.filter((n) => !knownNames.has(n));
+    const allLanChoices = [
+      ...netIfaces,
+      ...extraLans.map((name) => ({ name, ipv4: "自定义", up: true, kind: "other" }))
+    ];
+
+    const wanOpts = [
+      `<option value="auto" ${wanVal === "auto" ? "selected" : ""}>auto · 自动识别默认出口（推荐）</option>`,
+      ...netIfaces.map((ni) => {
+        const meta = [ni.ipv4 || (ni.up ? "已连接" : "未连接")].filter(Boolean).join(" · ");
+        return `<option value="${P.escapeHTML(ni.name)}" ${wanVal === ni.name ? "selected" : ""}>${P.escapeHTML(ni.name)} · ${P.escapeHTML(meta)}</option>`;
+      }),
+      ...(wanVal !== "auto" && !knownNames.has(wanVal)
+        ? [`<option value="${P.escapeHTML(wanVal)}" selected>${P.escapeHTML(wanVal)}（自定义）</option>`]
+        : [])
+    ].join("");
+
+    const roleDefs = [
+      { id: "router", title: "主路由 / 软路由", sub: "OpenWrt 路由模式，默认接管 br-lan" },
+      { id: "gateway", title: "旁路由 / 单臂网关", sub: "Debian / Ubuntu 网关，绑定物理主网卡" },
+      { id: "local", title: "仅本机代理", sub: "不绑定 LAN 口，只代理本机发出流量" }
+    ];
+
+    const lanSectionHTML =
+      role === "local"
+        ? `<div class="preview-strip">当前为<strong>仅本机代理</strong>模式，编译 <span class="mono">config.dae</span> 时将自动省略 <span class="mono">lan_interface</span>，只接管本机流量，避免旁路环路。</div>`
+        : `
+          <div class="nic-chips">
+            ${allLanChoices
+              .map((ni) => {
+                const active = currentLans.includes(ni.name);
+                return `
+                  <button class="nic-chip ${active ? "active" : ""}" data-lan-chip="${P.escapeHTML(ni.name)}" type="button">
+                    <span class="status-dot ${ni.up ? "ok" : ""}"></span>
+                    <span class="mono">${P.escapeHTML(ni.name)}</span>
+                    ${ni.ipv4 ? `<span class="nic-chip-ip mono">${P.escapeHTML(ni.ipv4)}</span>` : `<span class="nic-chip-ip">${ni.up ? "UP" : "未连接"}</span>`}
+                  </button>`;
+              })
+              .join("")}
+          </div>
+          <div class="inline-add-bar" style="margin-top:8px;max-width:360px">
+            <input type="text" id="g-lan-custom" placeholder="手动补充其他接口名，如 eth0.10" />
+            <button class="btn btn-secondary btn-sm" id="btn-lan-add" type="button" style="height:36px">添加</button>
+          </div>
+        `;
 
     container.innerHTML = `
       <section class="sheet">
         <div class="sheet-head">
           <span class="section-label">Honk 核心与网络接口</span>
-          <button class="text-action" id="btn-adv-preview" type="button">预览 config.dae</button>
+          <div style="display:flex;align-items:center;gap:10px">
+            <button class="text-action" id="btn-refresh-nics" type="button">刷新网卡</button>
+            <button class="text-action" id="btn-adv-preview" type="button">预览 config.dae</button>
+          </div>
         </div>
-        <div class="form-grid">
-          <label class="field">
-            <span>LAN 接口（检测到 ${(doc.interfaces || ["br-lan"]).join(", ")}）</span>
-            <input type="text" id="g-lan" value="${P.escapeHTML((g.lanInterfaces || []).join(", "))}" />
-          </label>
+
+        <div class="field" style="margin-bottom:14px">
+          <span>部署场景（自动匹配推荐网卡）</span>
+          <div class="role-grid">
+            ${roleDefs
+              .map(
+                (rd) => `
+              <button class="role-card ${role === rd.id ? "active" : ""}" data-deploy-role="${rd.id}" type="button">
+                <span class="role-card-title">
+                  <span class="status-dot ${role === rd.id ? "ok" : ""}"></span>
+                  <span>${P.escapeHTML(rd.title)}</span>
+                </span>
+                <span class="role-card-sub">${P.escapeHTML(rd.sub)}</span>
+              </button>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom:16px">
+          <span>LAN 接口（点击选择，已检测到 ${netIfaces.length} 张真实网卡）</span>
+          ${lanSectionHTML}
+        </div>
+
+        <form class="form-grid" onsubmit="return false">
           <label class="field">
             <span>WAN 接口</span>
-            <input type="text" id="g-wan" value="${P.escapeHTML(g.wanInterface || "auto")}" />
+            <select id="g-wan">${wanOpts}</select>
           </label>
           <label class="field">
             <span>拨号模式</span>
@@ -1106,22 +2671,22 @@
             </select>
           </label>
           <label class="field">
+            <span>断网自动回滚倒计时（秒，0 为关闭）</span>
+            <input type="number" min="0" max="180" id="g-rollback" value="${g.deadmanRollbackSeconds ?? 60}" />
+          </label>
+          <label class="field">
             <span>Clash API 监听地址</span>
             <input type="text" id="g-clash-listen" value="${P.escapeHTML(g.clashApiListen || "127.0.0.1:9090")}" />
           </label>
           <label class="field">
             <span>Clash API 密钥（独立写入 secrets.dae）</span>
-            <input type="password" id="g-clash-secret" value="${P.escapeHTML(g.clashApiSecret || "")}" placeholder="留空表示无密钥" />
+            <input type="password" id="g-clash-secret" autocomplete="new-password" value="${P.escapeHTML(g.clashApiSecret || "")}" placeholder="留空表示无密钥" />
           </label>
           <label class="field">
             <span>Native API (Doona) 监听</span>
             <input type="text" id="g-native-listen" value="${P.escapeHTML(g.nativeApiListen || "127.0.0.1:9527")}" />
           </label>
-          <label class="field">
-            <span>断网自动回滚倒计时（秒，0 为关闭）</span>
-            <input type="number" min="0" max="180" id="g-rollback" value="${g.deadmanRollbackSeconds ?? 60}" />
-          </label>
-        </div>
+        </form>
         <div class="list-row" style="padding:14px 0 0;margin-top:14px;border-top:1px solid var(--divider);border-bottom:none">
           <div class="row-main">
             <div class="row-title">启用 NFQUEUE</div>
@@ -1136,31 +2701,86 @@
           <span class="section-label">面板登录保护（PBKDF2-SHA256）</span>
           <button class="btn btn-primary btn-sm" id="btn-save-auth" type="button">保存鉴权</button>
         </div>
-        <div class="form-grid">
+        <form class="form-grid" onsubmit="return false">
           <label class="field">
             <span>登录保护状态</span>
             <select id="auth-enabled">
               <option value="false" ${!st.auth.enabled ? "selected" : ""}>关闭（局域网免密直进）</option>
-              <option value="true" ${st.auth.enabled ? "selected" : ""}>开启（访问 :2027 需登录）</option>
+              <option value="true" ${st.auth.enabled ? "selected" : ""}>开启（访问面板需登录）</option>
             </select>
           </label>
           <label class="field">
             <span>管理员用户名</span>
-            <input type="text" id="auth-user" value="${P.escapeHTML(st.auth.username || "admin")}" />
+            <input type="text" id="auth-user" autocomplete="username" value="${P.escapeHTML(st.auth.username || "admin")}" />
           </label>
           <label class="field full">
             <span>新密码（至少 6 位，留空保持不变）</span>
-            <input type="password" id="auth-pass" placeholder="首次开启鉴权必须填写" />
+            <input type="password" id="auth-pass" autocomplete="new-password" placeholder="首次开启鉴权必须填写" />
           </label>
-        </div>
+        </form>
       </section>
     `;
 
     $("#btn-adv-preview", container)?.addEventListener("click", openPreviewDAEModal);
-    $("#g-lan", container)?.addEventListener("change", (e) => {
-      S.data.state.global.lanInterfaces = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-      S.markDirty();
+    $("#btn-refresh-nics", container)?.addEventListener("click", async () => {
+      try {
+        S.data.doctor = await S.request("/api/v1/doctor");
+        S.toast("已刷新本机网卡列表");
+        renderSettingsAdvanced(container);
+      } catch (e) {
+        S.toast(e.message, "err");
+      }
     });
+
+    $$("[data-deploy-role]", container).forEach((b) => {
+      b.addEventListener("click", () => {
+        const nextRole = b.dataset.deployRole;
+        S.data.state.global.deployRole = nextRole;
+        if (nextRole === "local") {
+          S.data.state.global.lanInterfaces = [];
+        } else if (nextRole === "router") {
+          const br = netIfaces.find((x) => x.name === "br-lan");
+          const firstUp = netIfaces.find((x) => x.up) || netIfaces[0];
+          S.data.state.global.lanInterfaces = [br ? br.name : firstUp ? firstUp.name : "br-lan"];
+        } else {
+          const phys = netIfaces.find((x) => x.up && x.kind === "ethernet") || netIfaces.find((x) => x.up) || netIfaces[0];
+          S.data.state.global.lanInterfaces = phys ? [phys.name] : [];
+        }
+        S.data.state.global.wanInterface = "auto";
+        S.markDirty();
+        renderSettingsAdvanced(container);
+      });
+    });
+
+    $$("[data-lan-chip]", container).forEach((b) => {
+      b.addEventListener("click", () => {
+        const name = b.dataset.lanChip;
+        const set = new Set((S.data.state.global.lanInterfaces || []).map((s) => s.trim()).filter(Boolean));
+        set.has(name) ? set.delete(name) : set.add(name);
+        S.data.state.global.lanInterfaces = Array.from(set);
+        S.markDirty();
+        renderSettingsAdvanced(container);
+      });
+    });
+
+    const addCustomLan = () => {
+      const inp = $("#g-lan-custom", container);
+      const val = (inp?.value || "").trim();
+      if (!val) return;
+      const set = new Set((S.data.state.global.lanInterfaces || []).map((s) => s.trim()).filter(Boolean));
+      set.add(val);
+      S.data.state.global.lanInterfaces = Array.from(set);
+      S.markDirty();
+      renderSettingsAdvanced(container);
+    };
+    $("#btn-lan-add", container)?.addEventListener("click", addCustomLan);
+    $("#g-lan-custom", container)?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addCustomLan();
+      }
+    });
+
     const bindG = (id, key, parseNum = false) => {
       $(`#${id}`, container)?.addEventListener("change", (e) => {
         S.data.state.global[key] = parseNum ? Math.max(0, parseInt(e.target.value, 10) || 0) : e.target.value.trim();
@@ -1294,14 +2914,25 @@
     }
   }
 
-  function openImportModal() {
+  function openImportModal(mode = "sub") {
+    const isNodes = mode === "nodes";
     openModal(
-      "添加订阅或单节点",
+      isNodes ? "导入自有节点" : "添加机场订阅",
+      isNodes
+        ? `
+        <div class="form-grid">
+          <label class="field full">
+            <span>粘贴节点配置（支持 Clash YAML、Surge INI、Sing-box JSON、Base64 或分享链接）</span>
+            <textarea id="imp-raw" style="min-height:150px" placeholder="vless://...&#10;hysteria2://...&#10;&#10;[Proxy]&#10;SG-Trojan = trojan, example.com, 443, password=xxx, sni=example.com"></textarea>
+          </label>
+        </div>
+        <div class="small muted">导入后将归类为「自有节点」；自动过滤到期/流量信息节点，自动跳过 Honk 不支持的 SSR 与 Snell。</div>
       `
+        : `
         <div class="form-grid">
           <label class="field">
-            <span>名称 / 备注</span>
-            <input type="text" id="imp-name" placeholder="例如：主力机场" />
+            <span>订阅名称</span>
+            <input type="text" id="imp-name" placeholder="例如：MYING 主力机场" />
           </label>
           <label class="field">
             <span>User-Agent</span>
@@ -1313,27 +2944,23 @@
             <span>订阅链接 URL</span>
             <input type="url" id="imp-url" placeholder="https://example.com/subscribe?token=..." />
           </label>
-          <label class="field full">
-            <span>或直接粘贴节点内容（Clash YAML / Sing-box JSON / Base64 / 分享链接）</span>
-            <textarea id="imp-raw" placeholder="vless://...&#10;trojan://...&#10;hysteria2://..."></textarea>
-          </label>
         </div>
-        <div class="small muted">自动过滤到期/流量信息节点，自动跳过 Honk 不支持的 SSR 与 Snell。</div>
+        <div class="small muted">自动解析 Clash YAML、Surge INI、Sing-box JSON 与 Base64 订阅，自动过滤信息节点并跳过 SSR / Snell。</div>
       `,
       `
         <button class="btn btn-ghost" data-close-modal type="button">取消</button>
-        <button class="btn btn-primary" id="btn-do-import" type="button">解析并导入</button>
+        <button class="btn btn-primary" id="btn-do-import" type="button">${isNodes ? "解析并导入" : "抓取并添加"}</button>
       `
     );
 
     $("#btn-do-import")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;
-      const name = $("#imp-name").value.trim() || "自定义导入";
-      const url = $("#imp-url").value.trim();
-      const rawText = $("#imp-raw").value.trim();
-      const userAgent = $("#imp-ua").value;
+      const name = ($("#imp-name")?.value || "").trim() || (isNodes ? "自有节点" : "机场订阅");
+      const url = ($("#imp-url")?.value || "").trim();
+      const rawText = ($("#imp-raw")?.value || "").trim();
+      const userAgent = $("#imp-ua")?.value || "clash.meta";
       if (!url && !rawText) {
-        S.toast("请填写订阅链接，或直接粘贴节点内容", "warn");
+        S.toast(isNodes ? "请粘贴节点内容" : "请填写订阅链接", "warn");
         return;
       }
       btn.disabled = true;
@@ -1350,42 +2977,55 @@
       } catch (err) {
         S.toast(err.message, "err");
         btn.disabled = false;
-        btn.textContent = "解析并导入";
+        btn.textContent = isNodes ? "解析并导入" : "抓取并添加";
       }
     });
   }
 
-  function openAddRuleModal() {
+  async function runConfigValidate() {
+    try {
+      if (S.data.dirty) await S.saveState();
+      const res = await S.request("/api/v1/config/validate", { method: "POST" });
+      S.data.previewDae = res.configDae || S.data.previewDae;
+      S.toast(res.message || "配置语法校验通过，未改写系统文件");
+    } catch (e) {
+      S.toast(e.message || "配置校验失败", "err");
+    }
+  }
+
+  function openRuleModal(editIdx = -1) {
+    const isEdit = editIdx >= 0 && S.data.state.routing.customRules[editIdx];
+    const existing = isEdit ? S.data.state.routing.customRules[editIdx] : { match: "domain_suffix", value: "", outbound: (S.data.state.groups?.[0]?.name || "proxy"), note: "" };
     const outbounds = [...(S.data.state.groups || []).map((g) => g.name), "direct", "direct(must)", "block"];
     openModal(
-      "添加自定义规则",
+      isEdit ? "编辑自定义规则" : "添加自定义规则",
       `
         <div class="form-grid">
           <label class="field">
             <span>匹配类型</span>
             <select id="rule-match">
-              ${P.ruleMatches.map((m) => `<option value="${m.value}">${P.escapeHTML(m.label)}</option>`).join("")}
+              ${P.ruleMatches.map((m) => `<option value="${m.value}" ${existing.match === m.value ? "selected" : ""}>${P.escapeHTML(m.label)}</option>`).join("")}
             </select>
           </label>
           <label class="field">
             <span>出口策略</span>
             <select id="rule-outbound">
-              ${outbounds.map((o) => `<option value="${P.escapeHTML(o)}">${P.escapeHTML(o)}</option>`).join("")}
+              ${outbounds.map((o) => `<option value="${P.escapeHTML(o)}" ${existing.outbound === o ? "selected" : ""}>${P.escapeHTML(o)}</option>`).join("")}
             </select>
           </label>
           <label class="field full">
             <span>匹配内容</span>
-            <input type="text" id="rule-value" placeholder="例如：openai.com 或 192.168.10.0/24" />
+            <input type="text" id="rule-value" value="${P.escapeHTML(existing.value || "")}" placeholder="例如：openai.com 或 192.168.10.0/24" />
           </label>
           <label class="field full">
             <span>备注（可选）</span>
-            <input type="text" id="rule-note" placeholder="简要说明用途" />
+            <input type="text" id="rule-note" value="${P.escapeHTML(existing.note || "")}" placeholder="简要说明用途" />
           </label>
         </div>
       `,
       `
         <button class="btn btn-ghost" data-close-modal type="button">取消</button>
-        <button class="btn btn-primary" id="btn-save-rule" type="button">添加</button>
+        <button class="btn btn-primary" id="btn-save-rule" type="button">${isEdit ? "保存修改" : "添加"}</button>
       `
     );
 
@@ -1395,14 +3035,22 @@
         S.toast("请填写匹配内容", "warn");
         return;
       }
-      S.data.state.routing.customRules.push({
-        id: `rule-${Date.now()}`,
-        enabled: true,
-        match: $("#rule-match").value,
-        value,
-        outbound: $("#rule-outbound").value,
-        note: $("#rule-note").value.trim()
-      });
+      if (isEdit) {
+        const cur = S.data.state.routing.customRules[editIdx];
+        cur.match = $("#rule-match").value;
+        cur.value = value;
+        cur.outbound = $("#rule-outbound").value;
+        cur.note = $("#rule-note").value.trim();
+      } else {
+        S.data.state.routing.customRules.push({
+          id: `rule-${Date.now()}`,
+          enabled: true,
+          match: $("#rule-match").value,
+          value,
+          outbound: $("#rule-outbound").value,
+          note: $("#rule-note").value.trim()
+        });
+      }
       S.markDirty();
       closeModal();
       renderCurrentPage();
@@ -1470,11 +3118,14 @@
   // ==================== Command Palette (⌘K) ====================
   const cmdItems = [
     { label: "前往：总览", hint: "页面", run: () => switchTab("overview") },
+    { label: "前往：实时流量与排行", hint: "页面", run: () => switchTab("traffic") },
     { label: "前往：节点与分组", hint: "页面", run: () => switchTab("nodes") },
-    { label: "前往：分流规则与 DNS", hint: "页面", run: () => switchTab("routing") },
-    { label: "前往：系统体检与设置", hint: "页面", run: () => switchTab("settings") },
+    { label: "前往：分流规则与导入", hint: "页面", run: () => switchTab("routing") },
+    { label: "前往：Geo 数据与软件更新", hint: "设置", run: () => { S.data.settingsSubTab = "updates"; switchTab("settings"); } },
+    { label: "前往：系统体检与设置", hint: "页面", run: () => { S.data.settingsSubTab = "doctor"; switchTab("settings"); } },
     { label: "添加机场订阅或节点", hint: "操作", run: () => { switchTab("nodes"); openImportModal(); } },
     { label: "全节点并发测速", hint: "操作", run: () => runNodeSpeedtest() },
+    { label: "校验当前配置语法", hint: "配置", run: () => runConfigValidate() },
     { label: "预览生成的 config.dae", hint: "配置", run: () => openPreviewDAEModal() },
     { label: "保存并应用当前配置", hint: "⌘S", run: () => triggerApply() },
     { label: "切换浅色 / 深色 / 跟随系统", hint: "外观", run: () => S.cycleTheme() }
@@ -1578,6 +3229,7 @@
         closeCmdK();
         closeModal();
         if (S.data.editingGroupIndex >= 0) closeGroupInspector();
+        if (S.data.editingScenarioId) closeScenarioInspector();
       }
     });
   }
@@ -1603,6 +3255,11 @@
       try {
         await S.refreshRuntimeOnly();
         renderRailAndOverlays();
+        if (S.data.tab === "traffic" && !$("#active-modal")) {
+          const win = S.data.trafficWindow || "30m";
+          S.data.traffic = await S.request(`/api/v1/traffic?window=${encodeURIComponent(win)}`);
+          renderTraffic($("#page-root"));
+        }
       } catch {
         // silent background poll
       }

@@ -1,0 +1,17 @@
+{
+  "name": "HonkLoom",
+  "short_name": "HonkLoom",
+  "description": "极简 Apple 风格 Honk eBPF 透明代理控制面板",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#141416",
+  "theme_color": "#0066e6",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

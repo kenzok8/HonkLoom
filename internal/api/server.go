@@ -97,6 +97,8 @@ func seedMockData(st *model.AppState) {
 		{ID: "n-sg1", Tag: "sg_01", Name: "新加坡 狮城 01", Protocol: "trojan", Address: "sg1.example.invalid", Port: 443, URI: "trojan://demo@sg1.example.invalid:443#SG-01", SubID: "sub-demo-1", SubTag: "cloudline", Region: "SG", Enabled: true, LatencyMs: 66, Alive: true, CheckedAt: now},
 		{ID: "n-us1", Tag: "us_sjc_01", Name: "美国 圣何塞 AI 专线", Protocol: "vless", Address: "us1.example.invalid", Port: 443, URI: "vless://33333333-3333-3333-3333-333333333333@us1.example.invalid:443?security=tls#US-01", SubID: "sub-demo-1", SubTag: "cloudline", Region: "US", Enabled: true, LatencyMs: 142, Alive: true, CheckedAt: now},
 		{ID: "n-tw1", Tag: "tw_hinet_01", Name: "台湾 台北 流媒体", Protocol: "hysteria2", Address: "tw1.example.invalid", Port: 443, URI: "hysteria2://demo@tw1.example.invalid:443#TW-01", SubID: "sub-demo-1", SubTag: "cloudline", Region: "TW", Enabled: true, LatencyMs: 0, Alive: false, UDPOnly: true, CheckedAt: now},
+		{ID: "n-own-sg", Tag: "own_sg_reality", Name: "SG-Reality-Vision", Protocol: "vless", Address: "185.180.19.154", Port: 28443, URI: "vless://44444444-4444-4444-4444-444444444444@185.180.19.154:28443?security=reality#SG-Reality-Vision", Region: "SG", Enabled: true, LatencyMs: 52, Alive: true, CheckedAt: now},
+		{ID: "n-own-hk", Tag: "own_hk_hy2", Name: "HK-Hysteria2-Self", Protocol: "hysteria2", Address: "185.180.19.154", Port: 28080, URI: "hysteria2://selfdemo@185.180.19.154:28080#HK-Hysteria2-Self", Region: "HK", Enabled: true, LatencyMs: 0, Alive: false, UDPOnly: true, CheckedAt: now},
 	}
 	st.Snapshots = []model.Snapshot{
 		{ID: "snap-init", CreatedAt: now, Reason: "初始基线配置", ConfigDAE: compiler.Render(*st, 2027).ConfigDAE, NodeCount: len(st.Nodes)},
@@ -155,6 +157,14 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/doctor", s.requireAuth(s.handleDoctor))
 	mux.HandleFunc("/api/v1/logs", s.requireAuth(s.handleLogs))
 	mux.HandleFunc("/api/v1/snapshots/restore", s.requireAuth(s.handleSnapshotRestore))
+
+	mux.HandleFunc("/api/v1/geodata/status", s.requireAuth(s.handleGeoStatus))
+	mux.HandleFunc("/api/v1/geodata/update", s.requireAuth(s.handleGeoUpdate))
+	mux.HandleFunc("/api/v1/updates/check", s.requireAuth(s.handleUpdatesCheck))
+	mux.HandleFunc("/api/v1/traffic", s.requireAuth(s.handleTraffic))
+	mux.HandleFunc("/api/v1/config/validate", s.requireAuth(s.handleConfigValidate))
+	mux.HandleFunc("/api/v1/config/import", s.requireAuth(s.handleConfigImport))
+	mux.HandleFunc("/api/v1/config/export", s.requireAuth(s.handleConfigExport))
 
 	if s.webFS != nil {
 		sub, err := fs.Sub(s.webFS, "web")
@@ -701,6 +711,197 @@ func (s *Server) handleSnapshotRestore(w http.ResponseWriter, r *http.Request) {
 	_ = s.mgr.Restart()
 	s.mgr.AppendLog("info", "snapshot", "已恢复快照 "+target.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "runtime": s.mgr.Status()})
+}
+
+func (s *Server) handleGeoStatus(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	cfg := s.state.GeoData
+	s.mu.RUnlock()
+	writeJSON(w, http.StatusOK, s.mgr.GeoDataStatus(cfg))
+}
+
+func (s *Server) handleGeoUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Target string `json:"target"` // geoip | geosite | all
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+	s.mu.RLock()
+	cfg := s.state.GeoData
+	s.mu.RUnlock()
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	if err := s.mgr.UpdateGeoData(ctx, cfg, req.Target); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	s.state.GeoData.LastUpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	s.state.GeoData.LastStatus = "更新成功"
+	s.bumpRevisionLocked()
+	_ = s.persistLocked()
+	cfgCopy := s.state.GeoData
+	stCopy := s.sanitizedStateLocked()
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "geo": s.mgr.GeoDataStatus(cfgCopy), "state": stCopy})
+}
+
+func (s *Server) handleUpdatesCheck(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.mgr.CheckUpdates(ctx))
+}
+
+func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
+	win := r.URL.Query().Get("window")
+	writeJSON(w, http.StatusOK, s.mgr.TrafficStats(win))
+}
+
+func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	out := compiler.Render(s.state, s.panelPort)
+	s.mu.RUnlock()
+	if err := s.mgr.ValidateOnly(out); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "configDae": out.ConfigDAE})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "配置语法校验通过，未改写系统文件", "configDae": out.ConfigDAE})
+}
+
+func (s *Server) handleConfigExport(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	st := s.sanitizedStateLocked()
+	s.mu.RUnlock()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="honkloom-backup.json"`)
+	_ = json.NewEncoder(w).Encode(st)
+}
+
+// handleConfigImport safely absorbs either a HonkLoom JSON backup or a raw .dae file
+// (extracting nodes & subscription URLs without breaking state.json as single source of truth).
+func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Kind    string `json:"kind"` // auto | json | dae
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	raw := strings.TrimSpace(req.Content)
+	if raw == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "配置内容为空"})
+		return
+	}
+	// JSON state backup restore
+	if req.Kind == "json" || (req.Kind != "dae" && strings.HasPrefix(raw, "{") && strings.Contains(raw, `"groups"`)) {
+		var imported model.AppState
+		if err := json.Unmarshal([]byte(raw), &imported); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON 备份格式无效: " + err.Error()})
+			return
+		}
+		s.mu.Lock()
+		imported.Auth = s.state.Auth
+		imported.Snapshots = s.state.Snapshots
+		s.state = imported
+		s.bumpRevisionLocked()
+		_ = s.persistLocked()
+		stCopy := s.sanitizedStateLocked()
+		s.mu.Unlock()
+		s.mgr.AppendLog("info", "import", "已导入 HonkLoom JSON 备份配置")
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": "已恢复 HonkLoom 完整备份配置", "state": stCopy})
+		return
+	}
+
+	// Raw .dae extraction: pull out node URIs & subscription URLs safely into state.json
+	var extractedURIs []string
+	var extractedSubs []struct{ Tag, URL string }
+	inSub := false
+	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if strings.HasPrefix(t, "subscription") && strings.Contains(t, "{") {
+			inSub = true
+			continue
+		}
+		if inSub && t == "}" {
+			inSub = false
+			continue
+		}
+		if inSub && strings.Contains(t, "http") {
+			parts := strings.SplitN(t, ":", 2)
+			if len(parts) == 2 {
+				tag := strings.TrimSpace(parts[0])
+				u := strings.Trim(strings.TrimSpace(parts[1]), `"'`)
+				if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+					extractedSubs = append(extractedSubs, struct{ Tag, URL string }{tag, u})
+				}
+			}
+			continue
+		}
+		if strings.Contains(t, "://") {
+			// Handle `tag: 'vless://...'` or bare URI
+			if idx := strings.Index(t, "://"); idx > 0 {
+				// Find scheme start
+				schemeStart := idx
+				for schemeStart > 0 && ((t[schemeStart-1] >= 'a' && t[schemeStart-1] <= 'z') || (t[schemeStart-1] >= 'A' && t[schemeStart-1] <= 'Z') || (t[schemeStart-1] >= '0' && t[schemeStart-1] <= '9')) {
+					schemeStart--
+				}
+				candidate := strings.Trim(t[schemeStart:], `'", `)
+				if !strings.HasPrefix(candidate, "http://") && !strings.HasPrefix(candidate, "https://") {
+					extractedURIs = append(extractedURIs, candidate)
+				}
+			}
+		}
+	}
+
+	parsed := subparser.ParsePayload(strings.Join(extractedURIs, "\n"), "", "")
+	addedNodes := len(parsed.Nodes)
+	addedSubs := 0
+
+	s.mu.Lock()
+	if addedNodes > 0 {
+		s.state.Nodes = append(s.state.Nodes, parsed.Nodes...)
+	}
+	for _, es := range extractedSubs {
+		dup := false
+		for _, cur := range s.state.Subscriptions {
+			if cur.URL == es.URL {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			s.state.Subscriptions = append(s.state.Subscriptions, model.Subscription{
+				ID: fmt.Sprintf("sub-%d-%d", time.Now().UnixNano(), addedSubs),
+				Tag: es.Tag, Name: es.Tag, URL: es.URL, UserAgent: "clash.meta",
+				Enabled: true, AutoUpdateHours: 24, UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+			})
+			addedSubs++
+		}
+	}
+	if addedNodes == 0 && addedSubs == 0 {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未从 .dae 文件中识别到可导入的订阅或 Honk 节点（SSR/Snell 已自动忽略）"})
+		return
+	}
+	s.bumpRevisionLocked()
+	_ = s.persistLocked()
+	stCopy := s.sanitizedStateLocked()
+	s.mu.Unlock()
+
+	msg := fmt.Sprintf("已从 .dae 安全提取 %d 个订阅、%d 个自有节点（未覆盖现有分流）", addedSubs, addedNodes)
+	s.mgr.AppendLog("info", "import", msg)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": msg, "state": stCopy})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
