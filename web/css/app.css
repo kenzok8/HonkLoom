@@ -73,9 +73,38 @@ html, body {
   font-size: 13.5px;
   font-weight: 400;
   line-height: 1.5;
+  color-scheme: light;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 128, 138, 0.32) transparent;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+}
+
+html[data-theme="dark"], html[data-theme="dark"] body {
+  color-scheme: dark;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 138, 0.28);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 138, 0.48);
+}
+html[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+}
+html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
 }
 
 .hidden { display: none !important; }
@@ -1290,6 +1319,10 @@ input:focus, select:focus, textarea:focus {
   font-family: var(--font-mono);
   font-size: 11px;
   overflow-x: auto;
+}
+.fix-inline .text-action {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Interactive Fiber-Optic Rule Chain Flow Graph (Compact & Sleek) */

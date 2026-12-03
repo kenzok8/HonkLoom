@@ -68,6 +68,7 @@ func RunDoctor(mock bool, coreBin string) DoctorReport {
 		kernel = strings.TrimSpace(string(out))
 	}
 	maj, min, pat := parseKernelVer(kernel)
+	isOpenWrt := fileReadable("/etc/openwrt_release")
 	lane := "unsupported"
 	kCheck := DoctorCheck{ID: "kernel", Title: "内核与通道", Value: kernel}
 	if maj > 6 || (maj == 6 && min >= 12) {
@@ -78,13 +79,21 @@ func RunDoctor(mock bool, coreBin string) DoctorReport {
 		lane = "linux66"
 		kCheck.Status = "warn"
 		kCheck.Value = fmt.Sprintf("%s (6.6 兼容版)", kernel)
-		kCheck.Hint = "官方 honk 要求 Linux 6.12+；6.6.40~6.11 仅限兼容通道。"
-		kCheck.FixCmd = "apt update && apt install -t bookworm-backports linux-image-amd64"
+		if isOpenWrt {
+			kCheck.Hint = "当前为 6.6 兼容通道，请搭配 openwrt-honk 6.6 兼容核心，或升级至 OpenWrt 25.12。"
+		} else {
+			kCheck.Hint = "官方 honk 要求 Linux 6.12+；6.6.40~6.11 仅限兼容通道。"
+			kCheck.FixCmd = "apt update && apt install -t bookworm-backports linux-image-amd64"
+		}
 	} else {
 		kCheck.Status = "err"
 		kCheck.Value = fmt.Sprintf("%s (不支持)", kernel)
-		kCheck.Hint = "内核低于 6.6.40，请先升级到 Linux 6.12+。"
-		kCheck.FixCmd = "apt update && apt install -t bookworm-backports linux-image-amd64"
+		if isOpenWrt {
+			kCheck.Hint = "内核低于 6.6.40，请升级固件至 OpenWrt 24.10+ 或 25.12。"
+		} else {
+			kCheck.Hint = "内核低于 6.6.40，请先升级到 Linux 6.12+。"
+			kCheck.FixCmd = "apt update && apt install -t bookworm-backports linux-image-amd64"
+		}
 	}
 
 	btf := DoctorCheck{ID: "btf", Title: "BTF"}
@@ -182,6 +191,7 @@ func isNoiseInterface(name string) bool {
 	for _, pfx := range []string{
 		"lo", "dae", "honk", "docker", "veth", "virbr", "tailscale",
 		"utun", "tun", "tap", "wg", "zt", "cni", "flannel", "cali", "kube", "podman",
+		"dummy", "ifb", "sit", "gre", "ip6tnl", "ip6gre", "teql", "erspan", "miireg",
 	} {
 		if strings.HasPrefix(low, pfx) {
 			return true
