@@ -193,6 +193,22 @@ OPENWRT_ARCH = {
     "arm64": "aarch64_generic",
 }
 
+OPENWRT_FEED_ARCHES = {
+    "amd64": ["x86_64"],
+    "arm64": ["aarch64_generic", "aarch64_cortex-a53", "aarch64_cortex-a72", "aarch64_cortex-a76"],
+}
+
+
+def read_pkg_release() -> str:
+    mk = ROOT / "deploy/openwrt/Makefile"
+    if mk.exists():
+        for line in mk.read_text(encoding="utf-8").splitlines():
+            if line.startswith("PKG_RELEASE:="):
+                val = line.split(":=", 1)[1].strip()
+                if val:
+                    return val
+    return "1"
+
 
 def openwrt_scripts() -> tuple[bytes, bytes]:
     postinst = (
@@ -226,11 +242,20 @@ def openwrt_panel_files(bin_path: Path) -> list[tuple[str, bytes, int]]:
     ]
 
 
-def build_ipk(version: str, arch: str, bin_path: Path) -> Path:
+def build_ipk(
+    version: str,
+    arch: str,
+    bin_path: Path,
+    owrt_arch: str | None = None,
+    out_path: Path | None = None,
+    pkg_release: str = "1",
+) -> Path:
     """Build standard OpenWrt 24.10 opkg .ipk (panel-only; pairs with openwrt-honk core)."""
     ver = version.lstrip("v")
-    owrt_arch = OPENWRT_ARCH[arch]
-    out_path = DIST / f"honkloom_{ver}-r1_openwrt-24.10_{owrt_arch}.ipk"
+    target_arch = owrt_arch or OPENWRT_ARCH[arch]
+    if out_path is None:
+        out_path = DIST / f"honkloom_{ver}-r{pkg_release}_openwrt-24.10_{target_arch}.ipk"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     postinst, prerm = openwrt_scripts()
     files = openwrt_panel_files(bin_path)
     installed_size = sum(len(data) for _, data, _ in files)
@@ -239,11 +264,11 @@ def build_ipk(version: str, arch: str, bin_path: Path) -> Path:
     with tarfile.open(fileobj=ctrl_buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tf:
         control = (
             "Package: honkloom\n"
-            f"Version: {ver}-r1\n"
+            f"Version: {ver}-r{pkg_release}\n"
             "Section: net\n"
             "Category: Network\n"
             "Priority: optional\n"
-            f"Architecture: {owrt_arch}\n"
+            f"Architecture: {target_arch}\n"
             f"Installed-Size: {installed_size}\n"
             "Maintainer: kenzok8 <kenzok8@gmail.com>\n"
             "Description: Minimalist Apple-style web panel for Honk eBPF proxy (:2027)\n"
@@ -280,13 +305,22 @@ def has_apk_mkpkg() -> bool:
     return "Usage: apk mkpkg" in (res.stdout or "")
 
 
-def build_apk(version: str, arch: str, bin_path: Path) -> Path | None:
+def build_apk(
+    version: str,
+    arch: str,
+    bin_path: Path,
+    owrt_arch: str | None = None,
+    out_path: Path | None = None,
+    pkg_release: str = "1",
+) -> Path | None:
     """Build genuine OpenWrt 25.12 APKv3 .apk via apk-tools 3 `apk mkpkg` when available."""
     if not has_apk_mkpkg():
         return None
     ver = version.lstrip("v")
-    owrt_arch = OPENWRT_ARCH[arch]
-    out_path = DIST / f"honkloom_{ver}-r1_openwrt-25.12_{owrt_arch}.apk"
+    target_arch = owrt_arch or OPENWRT_ARCH[arch]
+    if out_path is None:
+        out_path = DIST / f"honkloom_{ver}-r{pkg_release}_openwrt-25.12_{target_arch}.apk"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     postinst, prerm = openwrt_scripts()
     files = openwrt_panel_files(bin_path)
 
@@ -309,8 +343,8 @@ def build_apk(version: str, arch: str, bin_path: Path) -> Path | None:
             "apk", "mkpkg",
             "--compat", "3.0.0",
             "--info", "name:honkloom",
-            "--info", f"version:{ver}-r1",
-            "--info", f"arch:{owrt_arch}",
+            "--info", f"version:{ver}-r{pkg_release}",
+            "--info", f"arch:{target_arch}",
             "--info", "description:Minimalist Apple-style web panel for Honk eBPF proxy (:2027)",
             "--info", "license:MIT",
             "--info", "url:https://github.com/kenzok8/HonkLoom",
@@ -352,9 +386,17 @@ def build_run_installer(version: str, arch: str, tar_path: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", default="v0.1.0")
+    parser.add_argument("--feed-dir", default="", help="Optional output dir for unified OpenWrt feed layout (<sdk>/<arch>/)")
     args = parser.parse_args()
 
+    ver = args.version.lstrip("v")
+    pkg_rel = read_pkg_release()
+    feed_root = Path(args.feed_dir) if args.feed_dir else None
+    if feed_root is not None and feed_root.exists():
+        shutil.rmtree(feed_root)
+
     artifacts: list[Path] = []
+    feed_files: list[Path] = []
     apk_built = 0
     for arch in ("amd64", "arm64"):
         bin_path = DIST / f"honkloom-linux-{arch}"
@@ -363,15 +405,25 @@ def main() -> None:
         bundle = load_bundle(arch)
         deb = build_deb(args.version, arch, bin_path, bundle)
         tar = build_tarball(args.version, arch, bin_path, bundle)
-        ipk = build_ipk(args.version, arch, bin_path)
+        ipk = build_ipk(args.version, arch, bin_path, pkg_release=pkg_rel)
         panel_tar = build_tarball(args.version, arch, bin_path, None)
         run = build_run_installer(args.version, arch, panel_tar)
         panel_tar.unlink()
         artifacts.extend([deb, tar, ipk, run])
-        apk = build_apk(args.version, arch, bin_path)
+        apk = build_apk(args.version, arch, bin_path, pkg_release=pkg_rel)
         if apk is not None:
             artifacts.append(apk)
             apk_built += 1
+
+        if feed_root is not None:
+            for owrt_arch in OPENWRT_FEED_ARCHES[arch]:
+                ipk_feed = feed_root / "24.10" / owrt_arch / f"honkloom_{ver}-r{pkg_rel}_{owrt_arch}.ipk"
+                build_ipk(args.version, arch, bin_path, owrt_arch=owrt_arch, out_path=ipk_feed, pkg_release=pkg_rel)
+                feed_files.append(ipk_feed)
+                apk_feed = feed_root / "25.12" / owrt_arch / f"honkloom-{ver}-r{pkg_rel}.apk"
+                built_apk = build_apk(args.version, arch, bin_path, owrt_arch=owrt_arch, out_path=apk_feed, pkg_release=pkg_rel)
+                if built_apk is not None:
+                    feed_files.append(built_apk)
 
     if not artifacts:
         raise SystemExit("No dist/honkloom-linux-* binaries found. Run `make build-all` first.")
@@ -385,6 +437,8 @@ def main() -> None:
         lines.append(f"{h}  {p.name}")
     (DIST / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Built {len(artifacts)} release artifacts + SHA256SUMS in {DIST}")
+    if feed_root is not None:
+        print(f"Built {len(feed_files)} OpenWrt feed packages in {feed_root}")
 
 
 if __name__ == "__main__":
