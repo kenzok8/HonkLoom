@@ -159,6 +159,17 @@
     }
   }
 
+  function collapseBtnHTML(key) {
+    const collapsed = S.isCollapsed(key);
+    return `
+      <button class="collapse-btn ${collapsed ? "is-collapsed" : ""}" data-collapse-key="${key}" type="button" aria-expanded="${collapsed ? "false" : "true"}">
+        <span>${collapsed ? "展开" : "收起"}</span>
+        <svg class="collapse-chevron" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4.2 6.2L8 10L11.8 6.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>`;
+  }
+
   // ==================== 1. Overview (Stitch Minimalist Hero) ====================
   function renderOverview(root) {
     const st = S.data.state;
@@ -173,29 +184,36 @@
 
     const modeNames = { rule: "规则模式", global: "全局模式", direct: "直连模式" };
     const hostMap = { bytedance: "国内直连", cloudflare: "1.1.1.1", youtube: "youtube.com", claude: "anthropic.com" };
+    const defaultSites = [
+      { id: "bytedance", name: "字节跳动", pending: true },
+      { id: "cloudflare", name: "Cloudflare", pending: true },
+      { id: "youtube", name: "YouTube", pending: true },
+      { id: "claude", name: "Claude", pending: true }
+    ];
+    const displaySites = sites.length ? sites : defaultSites;
 
-    const probeHTML = sites.length
-      ? sites
-          .map((s) => {
-            const cls = !s.ok ? "err" : s.ms <= 120 ? "ok" : "warn";
-            const bars = !s.ok ? "s1" : s.ms <= 60 ? "s4" : s.ms <= 125 ? "s3" : "s2";
-            return `
-              <div class="probe-cell">
-                <div class="probe-top">
-                  <div class="probe-title-wrap">
-                    <span class="site-logo">${siteLogoSVG(s.id)}</span>
-                    <span class="probe-name">${P.escapeHTML(s.name)}</span>
-                  </div>
-                  <div class="signal-bars ${bars}" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
-                </div>
-                <div class="probe-bottom">
-                  <span class="probe-ms mono num ${cls}">${s.ok ? `${s.ms} ms` : "超时"}</span>
-                  <span class="probe-host mono">${hostMap[s.id] || ""}</span>
-                </div>
-              </div>`;
-          })
-          .join("")
-      : `<div class="probe-cell" style="grid-column:1/-1;align-items:center;padding:20px"><span class="muted small">点击右上角「重测」探测国内直连与海外代理连通性</span></div>`;
+    const probeHTML = displaySites
+      .map((s) => {
+        const pending = Boolean(s.pending);
+        const cls = pending ? "muted" : !s.ok ? "err" : s.ms <= 120 ? "ok" : "warn";
+        const bars = pending ? "" : !s.ok ? "s1" : s.ms <= 60 ? "s4" : s.ms <= 125 ? "s3" : "s2";
+        const valText = pending ? (S.data.sitesLoading ? "探测中…" : "待测") : s.ok ? `${s.ms} ms` : "超时";
+        return `
+          <div class="probe-cell">
+            <div class="probe-top">
+              <div class="probe-title-wrap">
+                <span class="site-logo">${siteLogoSVG(s.id)}</span>
+                <span class="probe-name">${P.escapeHTML(s.name)}</span>
+              </div>
+              <div class="signal-bars ${bars}" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+            </div>
+            <div class="probe-bottom">
+              <span class="probe-ms mono num ${cls}">${valText}</span>
+              <span class="probe-host mono">${hostMap[s.id] || ""}</span>
+            </div>
+          </div>`;
+      })
+      .join("");
 
     const groupTabsHTML = groups
       .map((g) => {
@@ -205,6 +223,11 @@
       })
       .join("");
 
+    const ovCollapsed = S.isCollapsed("overviewNodes");
+    const activeNode = matched.length
+      ? matched.find((n) => activeGroup.selectedNode && (activeGroup.selectedNode === n.tag || activeGroup.selectedNode === n.name)) || matched[0]
+      : null;
+
     const nodeTilesHTML = matched.length
       ? matched
           .map((n, i) => {
@@ -213,12 +236,13 @@
               : i === 0;
             const latText = n.udpOnly ? "UDP" : n.alive && n.latencyMs > 0 ? `${n.latencyMs} ms` : n.latencyMs === 0 ? "超时" : "未测";
             const latCls = n.udpOnly ? "" : n.alive ? (n.latencyMs <= 100 ? "ok" : "warn") : n.latencyMs === 0 ? "err" : "";
+            const dispName = P.displayNodeName(n.name || n.tag);
             return `
               <button class="node-tile ${isSel ? "selected" : ""}" data-select-group="${P.escapeHTML(activeGroup.id)}" data-select-node="${P.escapeHTML(n.tag)}" type="button">
                 <div class="node-tile-left">
                   <span class="radio-mark" aria-hidden="true">${CHECK_SVG}</span>
                   <div class="node-tile-info">
-                    <div class="node-tile-name">${P.flagSVG(n.region, 16)}<span>${P.escapeHTML(n.name || n.tag)}</span></div>
+                    <div class="node-tile-name">${P.flagSVG(n.region, 16)}<span>${P.escapeHTML(dispName)}</span></div>
                     <div class="node-tile-proto">${P.escapeHTML(n.protocol || "node")}</div>
                   </div>
                 </div>
@@ -231,6 +255,23 @@
            <p>前往「节点与分组」导入机场订阅或调整该策略组的筛选条件。</p>
            <button class="btn btn-primary btn-sm" id="btn-ov-go-nodes" type="button">去导入节点</button>
          </div>`;
+
+    const ovCollapsedHTML = activeNode
+      ? (() => {
+          const latText = activeNode.udpOnly ? "UDP" : activeNode.alive && activeNode.latencyMs > 0 ? `${activeNode.latencyMs} ms` : activeNode.latencyMs === 0 ? "超时" : "未测";
+          const latCls = activeNode.udpOnly ? "" : activeNode.alive ? (activeNode.latencyMs <= 100 ? "ok" : "warn") : activeNode.latencyMs === 0 ? "err" : "";
+          return `
+            <button class="collapsed-summary" id="btn-ov-expand-summary" type="button">
+              <div class="collapsed-summary-left">
+                ${P.flagSVG(activeNode.region, 16)}
+                <span class="collapsed-summary-label">当前出口</span>
+                <span class="collapsed-summary-val">${P.escapeHTML(P.displayNodeName(activeNode.name || activeNode.tag))}</span>
+                <span class="lat-badge mono num ${latCls}">${latText}</span>
+              </div>
+              <span class="collapsed-summary-meta num">已折叠 · 共 ${matched.length} 个节点</span>
+            </button>`;
+        })()
+      : `<div class="collapsed-summary static"><span class="collapsed-summary-meta">当前策略组暂无可用节点</span></div>`;
 
     root.innerHTML = `
       <div class="page-head">
@@ -284,14 +325,17 @@
 
       <!-- Exit Node Selector (Single Active Group) -->
       <section class="sheet">
-        <div class="sheet-head">
+        <div class="sheet-head ${ovCollapsed ? "compact" : ""}">
           <div class="group-tabs">${groupTabsHTML}</div>
-          <button class="text-action" id="btn-ov-speedtest" type="button">
-            <svg width="14" height="14" viewBox="0 0 20 20" fill="none"><path d="M11 2.5L4.5 11H10L9 17.5L15.5 9H10L11 2.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-            <span>测速</span>
-          </button>
+          <div class="sheet-actions">
+            <button class="text-action" id="btn-ov-speedtest" type="button">
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none"><path d="M11 2.5L4.5 11H10L9 17.5L15.5 9H10L11 2.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+              <span>测速</span>
+            </button>
+            ${collapseBtnHTML("overviewNodes")}
+          </div>
         </div>
-        <div class="node-grid">${nodeTilesHTML}</div>
+        ${ovCollapsed ? ovCollapsedHTML : `<div class="node-grid">${nodeTilesHTML}</div>`}
       </section>
 
       ${renderRoutingFlowHTML(st)}
@@ -321,18 +365,31 @@
     });
 
     $("#btn-retest-sites")?.addEventListener("click", async () => {
+      S.data.sitesLoading = true;
+      S.data.sites = [];
+      renderOverview(root);
       try {
         const res = await S.request("/api/v1/probe/connectivity");
         S.data.sites = res.sites || [];
-        renderOverview(root);
         S.toast("连通性探测已刷新");
       } catch (e) {
         S.toast(e.message, "err");
+      } finally {
+        S.data.sitesLoading = false;
+        if (S.data.tab === "overview") renderOverview(root);
       }
     });
 
     $("#btn-ov-speedtest")?.addEventListener("click", runNodeSpeedtest);
     $("#btn-ov-go-nodes")?.addEventListener("click", () => switchTab("nodes"));
+    $("[data-collapse-key='overviewNodes']", root)?.addEventListener("click", () => {
+      S.toggleCollapse("overviewNodes");
+      renderOverview(root);
+    });
+    $("#btn-ov-expand-summary", root)?.addEventListener("click", () => {
+      S.setCollapsed("overviewNodes", false);
+      renderOverview(root);
+    });
 
     $$("[data-ov-group]", root).forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -462,10 +519,11 @@
             ? P.flagSVG(it.region, 15)
             : `<span class="status-dot ok"></span>`
           : "";
+        const rankLabel = showFlags ? P.displayNodeName(it.name) : it.name;
         return `
           <div class="rank-row">
             <div class="rank-row-top">
-              <div class="rank-name ${showFlags ? "" : "mono"}">${icon}<span title="${P.escapeHTML(it.name)}">${P.escapeHTML(it.name)}</span></div>
+              <div class="rank-name ${showFlags ? "" : "mono"}">${icon}<span title="${P.escapeHTML(it.name)}">${P.escapeHTML(rankLabel)}</span></div>
               <div class="rank-vals mono num">
                 <span>↓ ${P.formatBytes(it.down || 0)}</span>
                 <span>↑ ${P.formatBytes(it.up || 0)}</span>
@@ -713,7 +771,7 @@
             <div class="own-node-left">
               <span class="proto-badge ${pb.cls}">${pb.letter}</span>
               <div class="own-node-meta">
-                <div class="own-node-title">${P.flagSVG(n.region, 16)}<span>${P.escapeHTML(n.name)}</span></div>
+                <div class="own-node-title">${P.flagSVG(n.region, 16)}<span>${P.escapeHTML(P.displayNodeName(n.name))}</span></div>
                 <div class="own-node-sub mono">${P.escapeHTML((n.protocol || "").toUpperCase())} · ${P.escapeHTML(n.address)}:${n.port}</div>
               </div>
             </div>
@@ -764,7 +822,7 @@
                 <div class="row-main">
                   <div class="row-title">
                     ${P.flagSVG(n.region, 16)}
-                    <span>${P.escapeHTML(n.name)}</span>
+                    <span>${P.escapeHTML(P.displayNodeName(n.name))}</span>
                     <span class="tag">${P.escapeHTML((n.protocol || "").toUpperCase())}</span>
                     <span class="tag">${P.escapeHTML(n.region || "OTHER")}</span>
                     ${sourceTag}
@@ -785,15 +843,30 @@
           .join("")
       : `<div class="empty-state"><p>当前筛选下没有匹配的节点</p></div>`;
 
+    const subsCollapsed = S.isCollapsed("subsList");
+    const ownCollapsed = S.isCollapsed("ownNodes");
+    const allCollapsed = S.isCollapsed("allNodes");
+    const subNamesSummary = subs.map((s) => `${s.name} (${s.nodeCount || 0})`).join(" · ");
+
     container.innerHTML = `
       ${
         subs.length
           ? `<div>
-               <div class="sheet-head" style="margin-bottom:8px;padding:0 4px">
+               <div class="sheet-head" style="margin-bottom:${subsCollapsed ? "6px" : "8px"};padding:0 4px">
                  <span class="section-label">机场订阅</span>
-                 <span class="small muted num">${subs.length} 个来源</span>
+                 <div class="sheet-actions">
+                   <span class="small muted num">${subs.length} 个来源</span>
+                   ${collapseBtnHTML("subsList")}
+                 </div>
                </div>
-               <div class="sheet-flush">${subCards}</div>
+               ${
+                 subsCollapsed
+                   ? `<button class="collapsed-summary sheet-like" data-expand-key="subsList" type="button">
+                        <span class="collapsed-summary-val">${P.escapeHTML(subNamesSummary)}</span>
+                        <span class="collapsed-summary-meta num">已折叠 · 点击展开</span>
+                      </button>`
+                   : `<div class="sheet-flush">${subCards}</div>`
+               }
              </div>`
           : ""
       }
@@ -801,30 +874,64 @@
       ${
         ownNodes.length
           ? `<div>
-               <div class="sheet-head" style="margin-bottom:8px;padding:0 4px">
+               <div class="sheet-head" style="margin-bottom:${ownCollapsed ? "6px" : "8px"};padding:0 4px">
                  <span class="section-label">自有节点</span>
-                 <span class="small muted num">${ownNodes.length} 个</span>
+                 <div class="sheet-actions">
+                   <span class="small muted num">${ownNodes.length} 个</span>
+                   ${collapseBtnHTML("ownNodes")}
+                 </div>
                </div>
-               <div class="own-node-grid">${ownCards}</div>
+               ${
+                 ownCollapsed
+                   ? `<button class="collapsed-summary sheet-like" data-expand-key="ownNodes" type="button">
+                        <span class="collapsed-summary-val">共 ${ownNodes.length} 个自有节点</span>
+                        <span class="collapsed-summary-meta num">已折叠 · 点击展开</span>
+                      </button>`
+                   : `<div class="own-node-grid">${ownCards}</div>`
+               }
              </div>`
           : ""
       }
 
       <div>
-        <div class="sheet-head" style="margin-bottom:10px;padding:0 4px">
+        <div class="sheet-head" style="margin-bottom:${allCollapsed ? "6px" : "10px"};padding:0 4px">
           <div class="filter-pills">${regionPills}</div>
-          <div style="display:flex;align-items:center;gap:10px">
+          <div class="sheet-actions">
             <input type="text" id="node-search-input" style="width:190px;min-height:32px;padding:5px 10px" placeholder="搜索节点、协议或地址…" value="${P.escapeHTML(S.data.nodeSearch)}" />
             <button class="text-action" id="btn-nodes-speedtest" type="button">测速</button>
+            ${collapseBtnHTML("allNodes")}
           </div>
         </div>
-        <div class="sheet-flush">${nodeRows}</div>
+        ${
+          allCollapsed
+            ? `<button class="collapsed-summary sheet-like" data-expand-key="allNodes" type="button">
+                 <span class="collapsed-summary-val">当前筛选共 ${filteredNodes.length} 个节点</span>
+                 <span class="collapsed-summary-meta num">已折叠 · 点击展开</span>
+               </button>`
+            : `<div class="sheet-flush">${nodeRows}</div>`
+        }
       </div>
     `;
+
+    $$("[data-collapse-key]", container).forEach((b) => {
+      b.addEventListener("click", () => {
+        S.toggleCollapse(b.dataset.collapseKey);
+        renderSubsSubTab(container);
+      });
+    });
+    $$("[data-expand-key]", container).forEach((b) => {
+      b.addEventListener("click", () => {
+        S.setCollapsed(b.dataset.expandKey, false);
+        renderSubsSubTab(container);
+      });
+    });
 
     $("#btn-nodes-speedtest", container)?.addEventListener("click", runNodeSpeedtest);
     $("#node-search-input", container)?.addEventListener("input", (e) => {
       S.data.nodeSearch = e.target.value;
+      if (S.data.nodeSearch.trim() && S.isCollapsed("allNodes")) {
+        S.setCollapsed("allNodes", false);
+      }
       renderSubsSubTab(container);
       const inp = $("#node-search-input", container);
       if (inp) {
@@ -1205,7 +1312,7 @@
       const gName = g ? g.name : groupName || "proxy";
       const matchedCount = g ? P.matchNodesLocally(g, nodes).length : 0;
       const act = g ? resolveActiveNodeForGroup(g, nodes) : null;
-      const exitTitle = act ? act.name || act.tag : "未匹配节点";
+      const exitTitle = act ? P.displayNodeName(act.name || act.tag) : "未匹配节点";
       const exitSub = act ? `${(act.protocol || "node").toUpperCase()} · ${act.alive && act.latencyMs > 0 ? act.latencyMs + " ms" : act.udpOnly ? "UDP" : "待测"}` : "请导入节点";
       chains.push({
         id,
@@ -3243,13 +3350,19 @@
 
   async function loadApp() {
     await S.bootstrap();
-    try {
-      const siteRes = await S.request("/api/v1/probe/connectivity");
-      S.data.sites = siteRes.sites || [];
-    } catch {
-      // non-fatal
-    }
+    S.data.sitesLoading = true;
     renderCurrentPage();
+    S.request("/api/v1/probe/connectivity")
+      .then((siteRes) => {
+        S.data.sites = siteRes.sites || [];
+      })
+      .catch(() => {
+        // non-fatal
+      })
+      .finally(() => {
+        S.data.sitesLoading = false;
+        if (S.data.tab === "overview") renderOverview($("#page-root"));
+      });
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(async () => {
       try {

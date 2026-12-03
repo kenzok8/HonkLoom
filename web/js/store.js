@@ -1,5 +1,16 @@
 window.HonkStore = (() => {
   const THEME_KEY = "honkloom-theme";
+  const COLLAPSE_KEY = "honkloom-collapsed";
+
+  function loadCollapsed() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "{}");
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch {
+      // ignore malformed storage
+    }
+    return {};
+  }
 
   const data = {
     tab: "overview",
@@ -20,11 +31,31 @@ window.HonkStore = (() => {
     updates: null,
     previewDae: "",
     sites: [],
+    sitesLoading: false,
     logs: [],
     dirty: false,
     nodeRegionFilter: "ALL",
-    nodeSearch: ""
+    nodeSearch: "",
+    collapsed: loadCollapsed()
   };
+
+  function isCollapsed(key) {
+    return Boolean(data.collapsed[key]);
+  }
+
+  function setCollapsed(key, val) {
+    data.collapsed[key] = Boolean(val);
+    try {
+      localStorage.setItem(COLLAPSE_KEY, JSON.stringify(data.collapsed));
+    } catch {
+      // ignore quota errors
+    }
+    return data.collapsed[key];
+  }
+
+  function toggleCollapse(key) {
+    return setCollapsed(key, !isCollapsed(key));
+  }
 
   async function request(path, opts = {}) {
     const res = await fetch(path, {
@@ -168,6 +199,9 @@ window.HonkStore = (() => {
 
   return {
     data,
+    isCollapsed,
+    setCollapsed,
+    toggleCollapse,
     request,
     toast,
     applyTheme,

@@ -91,6 +91,13 @@ window.HonkPresets = {
       .replace(/'/g, "&#39;");
   },
 
+  displayNodeName(name) {
+    const raw = String(name || "").trim();
+    // Strip leading regional-indicator flag emoji so it does not duplicate the SVG flag icon.
+    const stripped = raw.replace(/^(?:[\u{1F1E6}-\u{1F1FF}]{2}\s*)+/u, "").trim();
+    return stripped || raw;
+  },
+
   flagSVG(region, size = 16) {
     const code = String(region || "OTHER").toUpperCase();
     const h = Math.round(size * 0.72);

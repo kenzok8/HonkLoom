@@ -94,7 +94,7 @@ func CheckConnectivity(ctx context.Context, mock bool) []SiteCheck {
 		return results
 	}
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 3 * time.Second}
 	var wg sync.WaitGroup
 	for i, t := range targets {
 		wg.Add(1)
