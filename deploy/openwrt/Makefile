@@ -14,7 +14,7 @@ define Package/honkloom
   CATEGORY:=Network
   TITLE:=Minimalist Apple-style web panel for Honk eBPF proxy
   URL:=https://github.com/kenzok8/HonkLoom
-  DEPENDS:=@(x86_64||aarch64)
+  DEPENDS:=@(x86_64||aarch64||arm)
 endef
 
 define Package/honkloom/description

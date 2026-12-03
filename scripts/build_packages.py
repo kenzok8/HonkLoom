@@ -196,6 +196,7 @@ OPENWRT_ARCH = {
 OPENWRT_FEED_ARCHES = {
     "amd64": ["x86_64"],
     "arm64": ["aarch64_generic", "aarch64_cortex-a53", "aarch64_cortex-a72", "aarch64_cortex-a76"],
+    "armv7": ["arm_cortex-a7_neon-vfpv4", "arm_cortex-a9"],
 }
 
 
@@ -422,6 +423,20 @@ def main() -> None:
                 feed_files.append(ipk_feed)
                 apk_feed = feed_root / "25.12" / owrt_arch / f"honkloom-{ver}-r{pkg_rel}.apk"
                 built_apk = build_apk(args.version, arch, bin_path, owrt_arch=owrt_arch, out_path=apk_feed, pkg_release=pkg_rel)
+                if built_apk is not None:
+                    feed_files.append(built_apk)
+
+    # OpenWrt 32-bit ARM feed packages (aligned with openwrt-honk's exact 7 supported arches;
+    # Debian/Ubuntu .deb and generic Linux bundles remain amd64/arm64).
+    if feed_root is not None:
+        armv7_bin = DIST / "honkloom-linux-armv7"
+        if armv7_bin.exists():
+            for owrt_arch in OPENWRT_FEED_ARCHES["armv7"]:
+                ipk_feed = feed_root / "24.10" / owrt_arch / f"honkloom_{ver}-r{pkg_rel}_{owrt_arch}.ipk"
+                build_ipk(args.version, "armv7", armv7_bin, owrt_arch=owrt_arch, out_path=ipk_feed, pkg_release=pkg_rel)
+                feed_files.append(ipk_feed)
+                apk_feed = feed_root / "25.12" / owrt_arch / f"honkloom-{ver}-r{pkg_rel}.apk"
+                built_apk = build_apk(args.version, "armv7", armv7_bin, owrt_arch=owrt_arch, out_path=apk_feed, pkg_release=pkg_rel)
                 if built_apk is not None:
                     feed_files.append(built_apk)
 
