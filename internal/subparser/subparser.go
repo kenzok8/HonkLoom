@@ -39,14 +39,69 @@ var regionRules = []struct {
 	Code string
 	Re   *regexp.Regexp
 }{
-	{"HK", regexp.MustCompile(`(?i)🇭🇰|HK|Hong\s*Kong|香港|港`)},
-	{"TW", regexp.MustCompile(`(?i)🇹🇼|TW|Taiwan|台湾|台灣|台|新北|台北|彰化`)},
-	{"JP", regexp.MustCompile(`(?i)🇯🇵|JP|Japan|日本|东京|大阪|埼玉`)},
-	{"SG", regexp.MustCompile(`(?i)🇸🇬|SG|Singapore|新加坡|狮城`)},
-	{"US", regexp.MustCompile(`(?i)🇺🇸|US|United\s*States|美国|美|硅谷|洛杉矶|西雅图|圣何塞`)},
-	{"KR", regexp.MustCompile(`(?i)🇰🇷|KR|Korea|韩国|首尔|韩`)},
-	{"DE", regexp.MustCompile(`(?i)🇩🇪|DE|Germany|德国|法兰克福`)},
-	{"UK", regexp.MustCompile(`(?i)🇬🇧|UK|GB|Britain|英国|伦敦`)},
+	{"HK", regexp.MustCompile(`(?i)🇭🇰|(?:^|[^a-z])HK(?:[^a-z]|$)|Hong\s*Kong|香港|港`)},
+	{"TW", regexp.MustCompile(`(?i)🇹🇼|(?:^|[^a-z])TW(?:[^a-z]|$)|Taiwan|台湾|台灣|台|新北|台北|彰化`)},
+	{"JP", regexp.MustCompile(`(?i)🇯🇵|(?:^|[^a-z])JP(?:[^a-z]|$)|Japan|日本|东京|大阪|埼玉`)},
+	{"SG", regexp.MustCompile(`(?i)🇸🇬|(?:^|[^a-z])SG(?:[^a-z]|$)|Singapore|新加坡|狮城`)},
+	{"US", regexp.MustCompile(`(?i)🇺🇸|(?:^|[^a-z])US(?:[^a-z]|$)|United\s*States|America|美国|美|硅谷|洛杉矶|西雅图|圣何塞|纽约|达拉斯|芝加哥|凤凰城`)},
+	{"KR", regexp.MustCompile(`(?i)🇰🇷|(?:^|[^a-z])KR(?:[^a-z]|$)|Korea|韩国|首尔|春川|韩`)},
+	{"DE", regexp.MustCompile(`(?i)🇩🇪|(?:^|[^a-z])DE(?:[^a-z]|$)|Germany|德国|法兰克福|柏林`)},
+	{"UK", regexp.MustCompile(`(?i)🇬🇧|(?:^|[^a-z])(?:UK|GB)(?:[^a-z]|$)|Britain|United\s*Kingdom|England|英国|伦敦`)},
+	{"FR", regexp.MustCompile(`(?i)🇫🇷|(?:^|[^a-z])FR(?:[^a-z]|$)|France|法国|巴黎|马赛`)},
+	{"NL", regexp.MustCompile(`(?i)🇳🇱|(?:^|[^a-z])NL(?:[^a-z]|$)|Netherlands|Holland|荷兰|阿姆斯特丹`)},
+	{"CA", regexp.MustCompile(`(?i)🇨🇦|(?:^|[^a-z])CA(?:[^a-z]|$)|Canada|加拿大|多伦多|温哥华|蒙特利尔`)},
+	{"AU", regexp.MustCompile(`(?i)🇦🇺|(?:^|[^a-z])AU(?:[^a-z]|$)|Australia|澳大利亚|澳洲|悉尼|墨尔本`)},
+	{"IN", regexp.MustCompile(`(?i)🇮🇳|(?:^|[^a-z])IN(?:[^a-z]|$)|India|印度|孟买|新德里|海得拉巴`)},
+	{"RU", regexp.MustCompile(`(?i)🇷🇺|(?:^|[^a-z])RU(?:[^a-z]|$)|Russia|俄罗斯|俄|莫斯科|圣彼得堡|伯力`)},
+	{"TR", regexp.MustCompile(`(?i)🇹🇷|(?:^|[^a-z])TR(?:[^a-z]|$)|Turkey|Türkiye|土耳其|伊斯坦布尔`)},
+	{"MY", regexp.MustCompile(`(?i)🇲🇾|(?:^|[^a-z])MY(?:[^a-z]|$)|Malaysia|马来西亚|马来|吉隆坡`)},
+	{"TH", regexp.MustCompile(`(?i)🇹🇭|(?:^|[^a-z])TH(?:[^a-z]|$)|Thailand|泰国|曼谷`)},
+	{"VN", regexp.MustCompile(`(?i)🇻🇳|(?:^|[^a-z])VN(?:[^a-z]|$)|Vietnam|越南|胡志明|河内`)},
+	{"PH", regexp.MustCompile(`(?i)🇵🇭|(?:^|[^a-z])PH(?:[^a-z]|$)|Philippines|菲律宾|马尼拉`)},
+	{"ID", regexp.MustCompile(`(?i)🇮🇩|(?:^|[^a-z])ID(?:[^a-z]|$)|Indonesia|印度尼西亚|印尼|雅加达`)},
+	{"CH", regexp.MustCompile(`(?i)🇨🇭|(?:^|[^a-z])CH(?:[^a-z]|$)|Switzerland|瑞士|苏黎世`)},
+	{"IT", regexp.MustCompile(`(?i)🇮🇹|(?:^|[^a-z])IT(?:[^a-z]|$)|Italy|意大利|米兰|罗马`)},
+	{"ES", regexp.MustCompile(`(?i)🇪🇸|(?:^|[^a-z])ES(?:[^a-z]|$)|Spain|西班牙|马德里|巴塞罗那`)},
+	{"BR", regexp.MustCompile(`(?i)🇧🇷|(?:^|[^a-z])BR(?:[^a-z]|$)|Brazil|巴西|圣保罗`)},
+	{"AR", regexp.MustCompile(`(?i)🇦🇷|(?:^|[^a-z])AR(?:[^a-z]|$)|Argentina|阿根廷|布宜诺斯艾利斯`)},
+	{"NZ", regexp.MustCompile(`(?i)🇳🇿|(?:^|[^a-z])NZ(?:[^a-z]|$)|New\s*Zealand|新西兰|奥克兰`)},
+	{"IE", regexp.MustCompile(`(?i)🇮🇪|(?:^|[^a-z])IE(?:[^a-z]|$)|Ireland|爱尔兰|都柏林`)},
+	{"SE", regexp.MustCompile(`(?i)🇸🇪|(?:^|[^a-z])SE(?:[^a-z]|$)|Sweden|瑞典|斯德哥尔摩`)},
+	{"PL", regexp.MustCompile(`(?i)🇵🇱|(?:^|[^a-z])PL(?:[^a-z]|$)|Poland|波兰|华沙`)},
+	{"AE", regexp.MustCompile(`(?i)🇦🇪|(?:^|[^a-z])AE(?:[^a-z]|$)|UAE|Dubai|阿联酋|迪拜`)},
+	{"FI", regexp.MustCompile(`(?i)🇫🇮|(?:^|[^a-z])FI(?:[^a-z]|$)|Finland|芬兰|赫尔辛基`)},
+	{"NO", regexp.MustCompile(`(?i)🇳🇴|(?:^|[^a-z])NO(?:[^a-z]|$)|Norway|挪威|奥斯陆`)},
+	{"DK", regexp.MustCompile(`(?i)🇩🇰|(?:^|[^a-z])DK(?:[^a-z]|$)|Denmark|丹麦|哥本哈根`)},
+	{"AT", regexp.MustCompile(`(?i)🇦🇹|(?:^|[^a-z])AT(?:[^a-z]|$)|Austria|奥地利|维也纳`)},
+	{"BE", regexp.MustCompile(`(?i)🇧🇪|(?:^|[^a-z])BE(?:[^a-z]|$)|Belgium|比利时|布鲁塞尔`)},
+	{"PT", regexp.MustCompile(`(?i)🇵🇹|(?:^|[^a-z])PT(?:[^a-z]|$)|Portugal|葡萄牙|里斯本`)},
+	{"UA", regexp.MustCompile(`(?i)🇺🇦|(?:^|[^a-z])UA(?:[^a-z]|$)|Ukraine|乌克兰|基辅`)},
+	{"MX", regexp.MustCompile(`(?i)🇲🇽|(?:^|[^a-z])MX(?:[^a-z]|$)|Mexico|墨西哥`)},
+	{"ZA", regexp.MustCompile(`(?i)🇿🇦|(?:^|[^a-z])ZA(?:[^a-z]|$)|South\s*Africa|南非|约翰内斯堡`)},
+	{"EG", regexp.MustCompile(`(?i)🇪🇬|(?:^|[^a-z])EG(?:[^a-z]|$)|Egypt|埃及|开罗`)},
+	{"KH", regexp.MustCompile(`(?i)🇰🇭|(?:^|[^a-z])KH(?:[^a-z]|$)|Cambodia|柬埔寨|金边`)},
+	{"CL", regexp.MustCompile(`(?i)🇨🇱|(?:^|[^a-z])CL(?:[^a-z]|$)|Chile|智利|圣地亚哥`)},
+	{"CO", regexp.MustCompile(`(?i)🇨🇴|(?:^|[^a-z])CO(?:[^a-z]|$)|Colombia|哥伦比亚`)},
+	{"IL", regexp.MustCompile(`(?i)🇮🇱|(?:^|[^a-z])IL(?:[^a-z]|$)|Israel|以色列|特拉维夫`)},
+	{"SA", regexp.MustCompile(`(?i)🇸🇦|(?:^|[^a-z])SA(?:[^a-z]|$)|Saudi|沙特`)},
+	{"MO", regexp.MustCompile(`(?i)🇲🇴|(?:^|[^a-z])MO(?:[^a-z]|$)|Macau|Macao|澳门`)},
+}
+
+// extractFlagISO decodes any Unicode regional-indicator flag emoji pair (e.g. 🇨🇦 -> CA)
+// so countries outside the curated keyword list are still recognized cleanly.
+func extractFlagISO(s string) string {
+	runes := []rune(s)
+	for i := 0; i+1 < len(runes); i++ {
+		a, b := runes[i], runes[i+1]
+		if a >= 0x1F1E6 && a <= 0x1F1FF && b >= 0x1F1E6 && b <= 0x1F1FF {
+			code := string([]rune{'A' + (a - 0x1F1E6), 'A' + (b - 0x1F1E6)})
+			if code == "GB" {
+				return "UK"
+			}
+			return code
+		}
+	}
+	return ""
 }
 
 type ParseResult struct {
@@ -60,6 +115,9 @@ type ParseResult struct {
 }
 
 func DetectRegion(name string) string {
+	if code := extractFlagISO(name); code != "" {
+		return code
+	}
 	for _, r := range regionRules {
 		if r.Re.MatchString(name) {
 			return r.Code
@@ -118,7 +176,10 @@ func FetchAndParse(rawURL, userAgent, subID, subTag string) (ParseResult, error)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ParseResult{}, fmt.Errorf("HTTP %d from subscription server", resp.StatusCode)
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return ParseResult{}, fmt.Errorf("订阅服务器返回 HTTP %d（订阅链接可能已失效或被重置，请在机场重新复制链接）", resp.StatusCode)
+		}
+		return ParseResult{}, fmt.Errorf("订阅服务器返回 HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
 	if err != nil {
@@ -254,10 +315,11 @@ func parseSurgeINI(text, subID, subTag string) ParseResult {
 			}
 		}
 		uri := synthURI(proto, name, host, port, m)
-		if uri == "" || seen[uri] {
+		key := model.CanonicalNodeKey(uri)
+		if uri == "" || key == "" || seen[key] {
 			continue
 		}
-		seen[uri] = true
+		seen[key] = true
 		cp := canonProto(proto)
 		tag := stableID("n", subID+name+host+strconv.Itoa(port))
 		res.Nodes = append(res.Nodes, model.Node{
@@ -300,10 +362,11 @@ func parseURIList(text, subID, subTag string) ParseResult {
 			res.SkippedInfo++
 			continue
 		}
-		if seen[n.URI] {
+		key := model.CanonicalNodeKey(n.URI)
+		if key == "" || seen[key] {
 			continue
 		}
-		seen[n.URI] = true
+		seen[key] = true
 		res.Nodes = append(res.Nodes, n)
 	}
 	return res
@@ -426,6 +489,7 @@ func parseSingboxJSON(text, subID, subTag string) ParseResult {
 		return ParseResult{}
 	}
 	var res ParseResult
+	seen := map[string]bool{}
 	for idx, ob := range doc.Outbounds {
 		t := strings.ToLower(strings.TrimSpace(strVal(ob, "type")))
 		if t == "direct" || t == "block" || t == "dns" || t == "selector" || t == "urltest" {
@@ -456,6 +520,11 @@ func parseSingboxJSON(text, subID, subTag string) ParseResult {
 			res.SkippedUnsupported++
 			continue
 		}
+		key := model.CanonicalNodeKey(uri)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
 		res.Nodes = append(res.Nodes, buildNode(name, canonProto(t), host, port, uri, subID, subTag))
 	}
 	return res
@@ -465,6 +534,7 @@ func parseSingboxJSON(text, subID, subTag string) ParseResult {
 // `- {name: ..., type: ...}` and block-style `- name: ...` entries.
 func parseClashYAML(text, subID, subTag string) ParseResult {
 	var res ParseResult
+	seen := map[string]bool{}
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	inProxies := false
 	var current map[string]any
@@ -490,7 +560,11 @@ func parseClashYAML(text, subID, subTag string) ParseResult {
 		port := intVal(current, "port")
 		if host != "" && port > 0 {
 			if uri := synthURI(t, name, host, port, current); uri != "" {
-				res.Nodes = append(res.Nodes, buildNode(name, canonProto(t), host, port, uri, subID, subTag))
+				key := model.CanonicalNodeKey(uri)
+				if key != "" && !seen[key] {
+					seen[key] = true
+					res.Nodes = append(res.Nodes, buildNode(name, canonProto(t), host, port, uri, subID, subTag))
+				}
 			} else {
 				res.SkippedUnsupported++
 			}

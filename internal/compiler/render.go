@@ -45,6 +45,7 @@ func EnabledNodes(st model.AppState) []model.Node {
 			enabledSubs[s.ID] = true
 		}
 	}
+	seenKeys := map[string]bool{}
 	var out []model.Node
 	for _, n := range st.Nodes {
 		if !n.Enabled || strings.TrimSpace(n.URI) == "" {
@@ -56,6 +57,14 @@ func EnabledNodes(st model.AppState) []model.Node {
 		}
 		if n.SubID != "" && !enabledSubs[n.SubID] {
 			continue
+		}
+		// Deduplicate by canonical endpoint fingerprint so honk-core never fails with duplicate-node-id.
+		key := model.CanonicalNodeKey(n.URI)
+		if key != "" {
+			if seenKeys[key] {
+				continue
+			}
+			seenKeys[key] = true
 		}
 		out = append(out, n)
 	}
@@ -234,23 +243,46 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 	b.WriteString("    cache_file {\n        enabled: true\n    }\n")
 	b.WriteString("}\n\n")
 
-	// node {} — emit enabled resolved nodes directly so SSR & info nodes are never passed to core.
+	// node {} — emit enabled deduplicated nodes directly so SSR, info & duplicate nodes are never passed to core.
 	activeNodes := EnabledNodes(st)
+	emittedTagByID := map[string]string{}
+	emittedTagByKey := map[string]string{}
 	if len(activeNodes) > 0 {
 		b.WriteString("node {\n")
-		usedTags := map[string]int{}
+		usedTags := map[string]bool{}
 		for i, n := range activeNodes {
-			tag := safeIdent(n.Tag)
-			if tag == "" || tag == "proxy" {
-				tag = fmt.Sprintf("n_%d", i+1)
+			base := safeIdent(n.Tag)
+			if base == "" || base == "proxy" {
+				base = fmt.Sprintf("n_%d", i+1)
 			}
-			usedTags[tag]++
-			if usedTags[tag] > 1 {
-				tag = fmt.Sprintf("%s_%d", tag, usedTags[tag])
+			tag := base
+			for suffix := 2; usedTags[tag]; suffix++ {
+				tag = fmt.Sprintf("%s_%d", base, suffix)
+			}
+			usedTags[tag] = true
+			if n.ID != "" {
+				emittedTagByID[n.ID] = tag
+			}
+			if k := model.CanonicalNodeKey(n.URI); k != "" {
+				emittedTagByKey[k] = tag
 			}
 			fmt.Fprintf(&b, "    %s: '%s'\n", tag, sanitizeQuote(n.URI))
 		}
 		b.WriteString("}\n\n")
+	}
+
+	resolveEmittedTag := func(n model.Node) string {
+		if n.ID != "" {
+			if t, ok := emittedTagByID[n.ID]; ok {
+				return t
+			}
+		}
+		if k := model.CanonicalNodeKey(n.URI); k != "" {
+			if t, ok := emittedTagByKey[k]; ok {
+				return t
+			}
+		}
+		return safeIdent(n.Tag)
 	}
 
 	// group {}
@@ -274,37 +306,71 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 		fmt.Fprintf(&b, "    %s {\n", gname)
 
 		if grp.SelectedNode != "" && pol == "selector" {
-			fmt.Fprintf(&b, "        default: '%s'\n", sanitizeQuote(grp.SelectedNode))
-		}
-		preds := []string{fmt.Sprintf("!name(regex: '%s')", infoExcludeRegex)}
-		if len(grp.Filter.Regions) > 0 {
-			var pats []string
-			for _, r := range grp.Filter.Regions {
-				if p, ok := regionRegexMap[strings.ToUpper(strings.TrimSpace(r))]; ok {
-					pats = append(pats, p)
+			sel := sanitizeQuote(grp.SelectedNode)
+			for _, n := range activeNodes {
+				if n.Tag == grp.SelectedNode || n.Name == grp.SelectedNode || n.ID == grp.SelectedNode {
+					sel = resolveEmittedTag(n)
+					break
 				}
 			}
-			if len(pats) > 0 {
-				preds = append(preds, fmt.Sprintf("name(regex: '%s')", strings.Join(pats, "|")))
+			fmt.Fprintf(&b, "        default: '%s'\n", sel)
+		}
+
+		f := grp.Filter
+		hasFilter := len(f.SubIDs) > 0 || len(f.Regions) > 0 || len(f.IncludeKeywords) > 0 || len(f.ExcludeKeywords) > 0 || len(f.ManualNodeTags) > 0
+		emittedExact := false
+		if hasFilter && len(activeNodes) > 0 {
+			matched := MatchNodes(grp, activeNodes)
+			if len(matched) > 0 {
+				names := make([]string, 0, len(matched))
+				seenN := map[string]bool{}
+				for _, n := range matched {
+					t := resolveEmittedTag(n)
+					if t != "" && !seenN[t] {
+						seenN[t] = true
+						names = append(names, fmt.Sprintf("'%s'", sanitizeQuote(t)))
+					}
+				}
+				if len(names) > 0 {
+					fmt.Fprintf(&b, "        filter: name(%s)\n", strings.Join(names, ", "))
+					emittedExact = true
+				}
 			}
 		}
-		if len(grp.Filter.IncludeKeywords) > 0 {
-			var kws []string
-			for _, kw := range grp.Filter.IncludeKeywords {
+		if !emittedExact {
+			preds := []string{fmt.Sprintf("!name(regex: '%s')", infoExcludeRegex)}
+			if len(grp.Filter.Regions) > 0 {
+				var pats []string
+				for _, r := range grp.Filter.Regions {
+					code := strings.ToUpper(strings.TrimSpace(r))
+					if p, ok := regionRegexMap[code]; ok {
+						pats = append(pats, p)
+					} else if code != "" && code != "OTHER" {
+						pats = append(pats, sanitizeQuote(code))
+					}
+				}
+				if len(pats) > 0 {
+					preds = append(preds, fmt.Sprintf("name(regex: '%s')", strings.Join(pats, "|")))
+				}
+			}
+			if len(grp.Filter.IncludeKeywords) > 0 {
+				var kws []string
+				for _, kw := range grp.Filter.IncludeKeywords {
+					if c := sanitizeQuote(kw); c != "" {
+						kws = append(kws, fmt.Sprintf("keyword: '%s'", c))
+					}
+				}
+				if len(kws) > 0 {
+					preds = append(preds, fmt.Sprintf("name(%s)", strings.Join(kws, ", ")))
+				}
+			}
+			for _, kw := range grp.Filter.ExcludeKeywords {
 				if c := sanitizeQuote(kw); c != "" {
-					kws = append(kws, fmt.Sprintf("keyword: '%s'", c))
+					preds = append(preds, fmt.Sprintf("!name(keyword: '%s')", c))
 				}
 			}
-			if len(kws) > 0 {
-				preds = append(preds, fmt.Sprintf("name(%s)", strings.Join(kws, ", ")))
-			}
+			fmt.Fprintf(&b, "        filter: %s\n", strings.Join(preds, " && "))
 		}
-		for _, kw := range grp.Filter.ExcludeKeywords {
-			if c := sanitizeQuote(kw); c != "" {
-				preds = append(preds, fmt.Sprintf("!name(keyword: '%s')", c))
-			}
-		}
-		fmt.Fprintf(&b, "        filter: %s\n", strings.Join(preds, " && "))
 		fmt.Fprintf(&b, "        policy: %s\n", pol)
 		// Honk requires tolerance as a plain integer (ms) without "ms" suffix.
 		if pol == "urltest" && grp.Tolerance > 0 {

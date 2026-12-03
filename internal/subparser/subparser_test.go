@@ -68,3 +68,35 @@ JP-Snell = snell, jp.example.com, 443, psk=abc, version=4
 		t.Fatalf("expected 1 unsupported (snell) & 1 info skipped, got %d / %d", res.SkippedUnsupported, res.SkippedInfo)
 	}
 }
+
+func TestDetectRegionExpandedAndFlagEmoji(t *testing.T) {
+	cases := map[string]string{
+		"🇨🇦 V加拿大":           "CA",
+		"🇻🇳 V越南":            "VN",
+		"🇰🇭 V柬埔寨":           "KH",
+		"🇫🇷 France Paris":   "FR",
+		"SG-Reality-Vision": "SG",
+		"United-Relay-01":   "OTHER",
+		"🇮🇳 印度孟买":           "IN",
+		"🇬🇧 London BGP":     "UK",
+		"🇮🇸 V冰岛":            "IS",
+		"🇳🇿 V新西兰":           "NZ",
+	}
+	for name, want := range cases {
+		if got := DetectRegion(name); got != want {
+			t.Errorf("DetectRegion(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestParsePayloadDeduplicatesCanonicalEndpoints(t *testing.T) {
+	raw := `
+vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443?encryption=none&sni=a.com#HK-01
+vless://11111111-1111-1111-1111-111111111111@1.1.1.1:443?sni=a.com&encryption=none#HK-01-Backup
+vless://22222222-2222-2222-2222-222222222222@1.1.1.1:443?encryption=none&sni=a.com#HK-02
+`
+	res := ParsePayload(raw, "sub-dup", "dup")
+	if len(res.Nodes) != 2 {
+		t.Fatalf("expected 2 unique nodes after canonical dedup, got %d", len(res.Nodes))
+	}
+}

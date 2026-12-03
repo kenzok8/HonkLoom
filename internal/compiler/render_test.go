@@ -94,3 +94,29 @@ func TestRenderLocalModeOmitsLanInterface(t *testing.T) {
 		t.Fatalf("expected gateway deploy role to emit multi lan_interface:\n%s", out2.ConfigDAE)
 	}
 }
+
+func TestRenderDeduplicatesCanonicalNodesAndSupportsCustomRegionGroups(t *testing.T) {
+	st := model.DefaultState()
+	st.Nodes = []model.Node{
+		{ID: "n1", Tag: "HK_2", Name: "HK Main", Protocol: "vless", URI: "vless://1111@1.1.1.1:443?encryption=none&sni=a.com#HK-Main", Region: "HK", Enabled: true},
+		// Same underlying endpoint with different fragment and swapped query order: must be deduplicated!
+		{ID: "n2", Tag: "HK_Dup", Name: "HK Alias", Protocol: "vless", URI: "vless://1111@1.1.1.1:443?sni=a.com&encryption=none#HK-Alias", Region: "HK", Enabled: true},
+		// Tag collision test: HK + HK should not collide with HK_2
+		{ID: "n3", Tag: "HK", Name: "Custom Home", Protocol: "vless", URI: "vless://2222@2.2.2.2:443?encryption=none#Home-1", Region: "家宽", RegionCustom: true, Enabled: true},
+		{ID: "n4", Tag: "HK", Name: "Canada Relay", Protocol: "vless", URI: "vless://3333@3.3.3.3:443?encryption=none#CA-1", Region: "CA", Enabled: true},
+	}
+	st.Groups = []model.Group{
+		{ID: "g-home", Name: "home_line", Policy: "score", Filter: model.GroupFilter{Regions: []string{"家宽", "CA"}}},
+	}
+
+	out := Render(st, 2027)
+	if strings.Contains(out.ConfigDAE, "HK-Alias") {
+		t.Fatalf("duplicate canonical endpoint must be omitted from config.dae:\n%s", out.ConfigDAE)
+	}
+	if !strings.Contains(out.ConfigDAE, "HK_3:") {
+		t.Fatalf("expected non-colliding tag HK_3 when HK_2 already taken:\n%s", out.ConfigDAE)
+	}
+	if !strings.Contains(out.ConfigDAE, "filter: name('HK', 'HK_3')") {
+		t.Fatalf("expected custom region group to emit exact matched node tags:\n%s", out.ConfigDAE)
+	}
+}

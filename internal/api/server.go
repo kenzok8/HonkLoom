@@ -74,7 +74,20 @@ func (s *Server) loadOrInit() error {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return fmt.Errorf("state.json is corrupted (refusing to overwrite): %w", err)
 	}
+	upgraded := false
+	for i := range st.Nodes {
+		n := &st.Nodes[i]
+		if !n.RegionCustom && (strings.TrimSpace(n.Region) == "" || strings.EqualFold(n.Region, "OTHER")) {
+			if det := subparser.DetectRegion(n.Name); det != "" && det != "OTHER" {
+				n.Region = det
+				upgraded = true
+			}
+		}
+	}
 	s.state = st
+	if upgraded {
+		_ = s.persistLocked()
+	}
 	return nil
 }
 
@@ -152,6 +165,7 @@ func (s *Server) Routes() http.Handler {
 
 	mux.HandleFunc("/api/v1/subs/import", s.requireAuth(s.handleSubImport))
 	mux.HandleFunc("/api/v1/subs/refresh", s.requireAuth(s.handleSubRefresh))
+	mux.HandleFunc("/api/v1/nodes/region", s.requireAuth(s.handleUpdateNodeRegion))
 	mux.HandleFunc("/api/v1/probe/nodes", s.requireAuth(s.handleProbeNodes))
 	mux.HandleFunc("/api/v1/probe/connectivity", s.requireAuth(s.handleProbeConnectivity))
 	mux.HandleFunc("/api/v1/doctor", s.requireAuth(s.handleDoctor))
@@ -551,25 +565,44 @@ func (s *Server) handleSubImport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
+	existingKeys := map[string]bool{}
+	for _, n := range s.state.Nodes {
+		if k := model.CanonicalNodeKey(n.URI); k != "" {
+			existingKeys[k] = true
+		}
+	}
+	var uniqueNodes []model.Node
+	skippedDup := 0
+	for _, n := range res.Nodes {
+		k := model.CanonicalNodeKey(n.URI)
+		if k != "" && existingKeys[k] {
+			skippedDup++
+			continue
+		}
+		if k != "" {
+			existingKeys[k] = true
+		}
+		uniqueNodes = append(uniqueNodes, n)
+	}
 	if strings.TrimSpace(req.URL) != "" {
 		s.state.Subscriptions = append(s.state.Subscriptions, model.Subscription{
 			ID: subID, Tag: tag, Name: tag, URL: strings.TrimSpace(req.URL),
 			UserAgent: req.UserAgent, Enabled: true, AutoUpdateHours: 24,
-			NodeCount: len(res.Nodes), SkippedInfo: res.SkippedInfo, SkippedUnsupport: res.SkippedUnsupported,
+			NodeCount: len(uniqueNodes), SkippedInfo: res.SkippedInfo, SkippedUnsupport: res.SkippedUnsupported,
 			UsedUploadBytes: res.UploadBytes, UsedDownloadBytes: res.DownloadBytes,
 			TotalTrafficBytes: res.TotalBytes, ExpireUnix: res.ExpireUnix,
 			UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 		})
 	}
-	s.state.Nodes = append(s.state.Nodes, res.Nodes...)
+	s.state.Nodes = append(s.state.Nodes, uniqueNodes...)
 	s.bumpRevisionLocked()
 	_ = s.persistLocked()
 	stCopy := s.sanitizedStateLocked()
 	s.mu.Unlock()
 
-	s.mgr.AppendLog("info", "sub", fmt.Sprintf("导入 [%s] 成功：%d 个节点（过滤信息 %d，跳过不支持含 SSR %d）", tag, len(res.Nodes), res.SkippedInfo, res.SkippedUnsupported))
+	s.mgr.AppendLog("info", "sub", fmt.Sprintf("导入 [%s] 成功：%d 个节点（过滤信息 %d，去重 %d，跳过不支持含 SSR %d）", tag, len(uniqueNodes), res.SkippedInfo, skippedDup, res.SkippedUnsupported))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "added": len(res.Nodes),
+		"ok": true, "added": len(uniqueNodes), "skippedDuplicates": skippedDup,
 		"skippedInfo": res.SkippedInfo, "skippedUnsupported": res.SkippedUnsupported,
 		"state": stCopy,
 	})
@@ -606,15 +639,44 @@ func (s *Server) handleSubRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	var kept []model.Node
+	existingKeys := map[string]bool{}
+	customByKey := map[string]string{}
+	customByID := map[string]string{}
 	for _, n := range s.state.Nodes {
 		if n.SubID != target.ID {
 			kept = append(kept, n)
+			if k := model.CanonicalNodeKey(n.URI); k != "" {
+				existingKeys[k] = true
+			}
+		} else if n.RegionCustom && strings.TrimSpace(n.Region) != "" {
+			customByID[n.ID] = n.Region
+			if k := model.CanonicalNodeKey(n.URI); k != "" {
+				customByKey[k] = n.Region
+			}
 		}
 	}
-	s.state.Nodes = append(kept, res.Nodes...)
+	var freshNodes []model.Node
+	for _, n := range res.Nodes {
+		k := model.CanonicalNodeKey(n.URI)
+		if k != "" && existingKeys[k] {
+			continue
+		}
+		if k != "" {
+			existingKeys[k] = true
+		}
+		if rgn, ok := customByID[n.ID]; ok {
+			n.Region = rgn
+			n.RegionCustom = true
+		} else if rgn, ok := customByKey[k]; ok {
+			n.Region = rgn
+			n.RegionCustom = true
+		}
+		freshNodes = append(freshNodes, n)
+	}
+	s.state.Nodes = append(kept, freshNodes...)
 	for i := range s.state.Subscriptions {
 		if s.state.Subscriptions[i].ID == target.ID {
-			s.state.Subscriptions[i].NodeCount = len(res.Nodes)
+			s.state.Subscriptions[i].NodeCount = len(freshNodes)
 			s.state.Subscriptions[i].SkippedInfo = res.SkippedInfo
 			s.state.Subscriptions[i].SkippedUnsupport = res.SkippedUnsupported
 			s.state.Subscriptions[i].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
@@ -625,7 +687,77 @@ func (s *Server) handleSubRefresh(w http.ResponseWriter, r *http.Request) {
 	_ = s.persistLocked()
 	stCopy := s.sanitizedStateLocked()
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "added": len(res.Nodes), "state": stCopy})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "added": len(freshNodes), "state": stCopy})
+}
+
+func normalizeCustomRegion(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) > 16 {
+		s = string(runes[:16])
+	}
+	asciiOnly := true
+	for _, r := range s {
+		if r > 127 {
+			asciiOnly = false
+			break
+		}
+	}
+	if asciiOnly {
+		return strings.ToUpper(s)
+	}
+	return s
+}
+
+func (s *Server) handleUpdateNodeRegion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		ID     string `json:"id"`
+		Region string `json:"region"`
+		Auto   bool   `json:"auto"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.mu.Lock()
+	var updated *model.Node
+	for i := range s.state.Nodes {
+		if s.state.Nodes[i].ID == req.ID {
+			if req.Auto {
+				s.state.Nodes[i].Region = subparser.DetectRegion(s.state.Nodes[i].Name)
+				s.state.Nodes[i].RegionCustom = false
+			} else {
+				reg := normalizeCustomRegion(req.Region)
+				if reg == "" {
+					s.mu.Unlock()
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "地区标签不能为空"})
+					return
+				}
+				s.state.Nodes[i].Region = reg
+				s.state.Nodes[i].RegionCustom = true
+			}
+			cp := s.state.Nodes[i]
+			updated = &cp
+			break
+		}
+	}
+	if updated == nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "节点不存在"})
+		return
+	}
+	s.bumpRevisionLocked()
+	_ = s.persistLocked()
+	stCopy := s.sanitizedStateLocked()
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": updated, "state": stCopy})
 }
 
 func (s *Server) handleProbeNodes(w http.ResponseWriter, r *http.Request) {

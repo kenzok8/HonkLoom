@@ -79,10 +79,11 @@ type Node struct {
 	Address   string `json:"address"`
 	Port      int    `json:"port"`
 	URI       string `json:"uri"`
-	SubID     string `json:"subId,omitempty"`
-	SubTag    string `json:"subTag,omitempty"`
-	Region    string `json:"region"`
-	Enabled   bool   `json:"enabled"`
+	SubID        string `json:"subId,omitempty"`
+	SubTag       string `json:"subTag,omitempty"`
+	Region       string `json:"region"`
+	RegionCustom bool   `json:"regionCustom,omitempty"`
+	Enabled      bool   `json:"enabled"`
 	LatencyMs int    `json:"latencyMs"` // -1 untested, 0 timeout, >0 ms
 	Alive     bool   `json:"alive"`
 	UDPOnly   bool   `json:"udpOnly,omitempty"`

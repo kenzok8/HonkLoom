@@ -771,7 +771,7 @@
             <div class="own-node-left">
               <span class="proto-badge ${pb.cls}">${pb.letter}</span>
               <div class="own-node-meta">
-                <div class="own-node-title">${P.flagSVG(n.region, 16)}<span>${P.escapeHTML(P.displayNodeName(n.name))}</span></div>
+                <div class="own-node-title">${P.flagSVG(n.region, 16)}<span>${P.escapeHTML(P.displayNodeName(n.name))}</span><button class="tag tag-region ${n.regionCustom ? "custom" : ""}" data-edit-region="${P.escapeHTML(n.id)}" type="button" title="点击自定义地区">${P.escapeHTML(n.region || "OTHER")}</button></div>
                 <div class="own-node-sub mono">${P.escapeHTML((n.protocol || "").toUpperCase())} · ${P.escapeHTML(n.address)}:${n.port}</div>
               </div>
             </div>
@@ -785,20 +785,48 @@
       .join("");
 
     const regionCounts = { ALL: nodes.length };
+    const regionDisplay = { ALL: "全部", OTHER: "其他" };
     nodes.forEach((n) => {
-      const r = (n.region || "OTHER").toUpperCase();
-      regionCounts[r] = (regionCounts[r] || 0) + 1;
+      const raw = String(n.region || "OTHER").trim() || "OTHER";
+      const key = raw.toUpperCase();
+      regionCounts[key] = (regionCounts[key] || 0) + 1;
+      if (!regionDisplay[key]) regionDisplay[key] = raw;
     });
-    const regionKeys = ["ALL", ...P.regions.map((r) => r.code).filter((c) => regionCounts[c]), ...(regionCounts.OTHER ? ["OTHER"] : [])];
-    const regionPills = regionKeys
-      .map((code) => {
-        const label = code === "ALL" ? "全部" : code === "OTHER" ? "其他" : code;
-        return `<button class="filter-pill num ${S.data.nodeRegionFilter === code ? "active" : ""}" data-region-pill="${code}" type="button">${label} ${regionCounts[code] || 0}</button>`;
-      })
-      .join("");
+    const coreSet = new Set(P.coreRegions);
+    const otherRegions = Object.keys(regionCounts)
+      .filter((k) => k !== "ALL" && k !== "OTHER" && !coreSet.has(k))
+      .sort((a, b) => (regionCounts[b] - regionCounts[a]) || a.localeCompare(b));
+    const regionKeys = [
+      "ALL",
+      ...P.coreRegions.filter((c) => regionCounts[c]),
+      ...otherRegions,
+      ...(regionCounts.OTHER ? ["OTHER"] : [])
+    ];
+    if (S.data.nodeRegionFilter !== "ALL" && !regionCounts[S.data.nodeRegionFilter]) {
+      S.data.nodeRegionFilter = "ALL";
+    }
+    const maxCompactPills = 10;
+    const hasMoreRegions = regionKeys.length > maxCompactPills;
+    let visibleRegionKeys = regionKeys;
+    if (hasMoreRegions && !S.data.regionsExpanded) {
+      visibleRegionKeys = regionKeys.slice(0, maxCompactPills);
+      if (!visibleRegionKeys.includes(S.data.nodeRegionFilter)) {
+        visibleRegionKeys = [...visibleRegionKeys.slice(0, maxCompactPills - 1), S.data.nodeRegionFilter];
+      }
+    }
+    const regionPills =
+      visibleRegionKeys
+        .map((code) => {
+          const label = code === "ALL" ? "全部" : code === "OTHER" ? "其他" : regionDisplay[code] || code;
+          return `<button class="filter-pill num ${S.data.nodeRegionFilter === code ? "active" : ""}" data-region-pill="${P.escapeHTML(code)}" title="${P.escapeHTML(P.regionLabel(label))}" type="button">${P.escapeHTML(label)} ${regionCounts[code] || 0}</button>`;
+        })
+        .join("") +
+      (hasMoreRegions
+        ? `<button class="filter-pill more-pill num" id="btn-toggle-more-regions" type="button">${S.data.regionsExpanded ? "收起地区" : `+${regionKeys.length - visibleRegionKeys.length} 地区`}</button>`
+        : "");
 
     const filteredNodes = nodes.filter((n) => {
-      if (S.data.nodeRegionFilter !== "ALL" && (n.region || "OTHER").toUpperCase() !== S.data.nodeRegionFilter) return false;
+      if (S.data.nodeRegionFilter !== "ALL" && String(n.region || "OTHER").trim().toUpperCase() !== S.data.nodeRegionFilter) return false;
       if (S.data.nodeSearch.trim()) {
         const q = S.data.nodeSearch.trim().toLowerCase();
         if (!`${n.name} ${n.tag} ${n.protocol} ${n.address} ${n.region}`.toLowerCase().includes(q)) return false;
@@ -824,7 +852,7 @@
                     ${P.flagSVG(n.region, 16)}
                     <span>${P.escapeHTML(P.displayNodeName(n.name))}</span>
                     <span class="tag">${P.escapeHTML((n.protocol || "").toUpperCase())}</span>
-                    <span class="tag">${P.escapeHTML(n.region || "OTHER")}</span>
+                    <button class="tag tag-region ${n.regionCustom ? "custom" : ""}" data-edit-region="${P.escapeHTML(n.id)}" type="button" title="点击自定义地区">${P.escapeHTML(n.region || "OTHER")}</button>
                     ${sourceTag}
                   </div>
                   <div class="row-sub mono">${P.escapeHTML(n.address)}:${n.port}</div>
@@ -947,10 +975,19 @@
       });
     });
 
+    $("#btn-toggle-more-regions", container)?.addEventListener("click", () => {
+      S.data.regionsExpanded = !S.data.regionsExpanded;
+      renderSubsSubTab(container);
+    });
+
+    $$("[data-edit-region]", container).forEach((b) => {
+      b.addEventListener("click", () => openNodeRegionModal(b.dataset.editRegion));
+    });
+
     $$("[data-sub-copy]", container).forEach((b) => {
       b.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(b.dataset.subCopy);
+          await P.copyText(b.dataset.subCopy);
           S.toast("已复制订阅链接");
         } catch {
           S.toast("复制失败", "warn");
@@ -962,7 +999,7 @@
       b.addEventListener("click", async () => {
         if (!b.dataset.nodeCopy) return;
         try {
-          await navigator.clipboard.writeText(b.dataset.nodeCopy);
+          await P.copyText(b.dataset.nodeCopy);
           S.toast("已复制节点分享链接");
         } catch {
           S.toast("复制失败", "warn");
@@ -1013,6 +1050,107 @@
         S.markDirty();
         renderCurrentPage();
       });
+    });
+  }
+
+  function openNodeRegionModal(nodeId) {
+    const nodes = S.data.state?.nodes || [];
+    const node = nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+
+    const currentRegion = String(node.region || "OTHER").trim() || "OTHER";
+    const presetSet = new Set(P.regions.map((r) => r.code));
+    const existingCustom = [];
+    const seenCustom = new Set();
+    nodes.forEach((n) => {
+      if (!n.regionCustom) return;
+      const r = String(n.region || "").trim();
+      const up = r.toUpperCase();
+      if (r && up !== "OTHER" && !presetSet.has(up) && !seenCustom.has(up)) {
+        seenCustom.add(up);
+        existingCustom.push(r);
+      }
+    });
+
+    const quickChoices = [
+      ...existingCustom.map((c) => ({ code: c, label: c })),
+      ...P.regions.slice(0, 20).map((r) => ({ code: r.code, label: r.label })),
+      { code: "OTHER", label: "OTHER · 其他" }
+    ];
+
+    const pillsHTML = quickChoices
+      .map((item) => {
+        const active = item.code.toUpperCase() === currentRegion.toUpperCase();
+        return `<button class="filter-pill ${active ? "active" : ""}" data-pick-region="${P.escapeHTML(item.code)}" type="button">${P.escapeHTML(item.label)}</button>`;
+      })
+      .join("");
+
+    openModal(
+      "自定义节点地区",
+      `
+        <div class="region-modal-node">
+          ${P.flagSVG(currentRegion, 18)}
+          <div style="min-width:0">
+            <div class="region-modal-name">${P.escapeHTML(P.displayNodeName(node.name))}</div>
+            <div class="small muted">当前地区：${P.escapeHTML(P.regionLabel(currentRegion))}${node.regionCustom ? "（已自定义）" : "（自动识别）"}</div>
+          </div>
+        </div>
+        <label class="field">
+          <span>自定义地区标签（支持国家码或中文，如 MY、家宽、IPLC）</span>
+          <input type="text" id="m-region-input" maxlength="16" value="${P.escapeHTML(currentRegion === "OTHER" ? "" : currentRegion)}" placeholder="输入自定义地区，或点击下方快捷选择" />
+        </label>
+        <div class="field" style="margin-top:14px">
+          <span>快捷选择</span>
+          <div class="filter-pills" style="max-height:176px;overflow-y:auto">${pillsHTML}</div>
+        </div>
+      `,
+      `
+        <button class="btn btn-ghost btn-sm" id="btn-m-region-auto" type="button">恢复自动识别</button>
+        <div style="flex:1"></div>
+        <button class="btn btn-secondary btn-sm" data-close-modal type="button">取消</button>
+        <button class="btn btn-primary btn-sm" id="btn-m-region-save" type="button">保存地区</button>
+      `
+    );
+
+    const submitRegion = async (regionVal, auto = false) => {
+      try {
+        const res = await S.request("/api/v1/nodes/region", {
+          method: "POST",
+          body: JSON.stringify({ id: node.id, region: regionVal, auto })
+        });
+        S.data.state = res.state;
+        S.markDirty();
+        closeModal();
+        S.toast(auto ? `已恢复自动识别：${res.node?.region || "OTHER"}` : `地区已设为 ${res.node?.region || regionVal}`);
+        renderCurrentPage();
+      } catch (e) {
+        S.toast(e.message, "err");
+      }
+    };
+
+    const inp = $("#m-region-input");
+    inp?.focus();
+    inp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const v = inp.value.trim();
+        if (v) submitRegion(v, false);
+      }
+    });
+
+    $("#btn-m-region-save")?.addEventListener("click", () => {
+      const v = inp?.value.trim() || "";
+      if (!v) {
+        S.toast("请输入地区标签或点选快捷地区", "warn");
+        return;
+      }
+      submitRegion(v, false);
+    });
+
+    $("#btn-m-region-auto")?.addEventListener("click", () => submitRegion("", true));
+
+    $$("[data-pick-region]").forEach((btn) => {
+      btn.addEventListener("click", () => submitRegion(btn.dataset.pickRegion, false));
     });
   }
 
@@ -1071,6 +1209,7 @@
 
     const draft = JSON.parse(JSON.stringify(orig));
     draft.filter = draft.filter || { subIds: [], regions: [], includeKeywords: [], excludeKeywords: [] };
+    let sheetRegionsExpanded = false;
 
     const renderSheet = () => {
       const matched = P.matchNodesLocally(draft, st.nodes || []);
@@ -1084,12 +1223,52 @@
             .join("")
         : `<span class="small muted">全部已启用节点</span>`;
 
-      const regPills = P.regions
-        .map((r) => {
-          const on = (draft.filter.regions || []).includes(r.code);
-          return `<button class="filter-pill ${on ? "active" : ""}" data-sh-reg="${r.code}" type="button">${r.code}</button>`;
-        })
-        .join("");
+      const availRegions = [];
+      const seenReg = new Set();
+      const pushReg = (code) => {
+        const raw = String(code || "").trim();
+        const up = raw.toUpperCase();
+        if (!raw || seenReg.has(up)) return;
+        seenReg.add(up);
+        availRegions.push(raw);
+      };
+      P.coreRegions.forEach(pushReg);
+      const nodeRegCounts = {};
+      (st.nodes || []).forEach((n) => {
+        const raw = String(n.region || "OTHER").trim() || "OTHER";
+        const up = raw.toUpperCase();
+        nodeRegCounts[up] = (nodeRegCounts[up] || 0) + 1;
+      });
+      (st.nodes || [])
+        .map((n) => String(n.region || "OTHER").trim() || "OTHER")
+        .filter((r) => r.toUpperCase() !== "OTHER")
+        .sort((a, b) => (nodeRegCounts[b.toUpperCase()] || 0) - (nodeRegCounts[a.toUpperCase()] || 0))
+        .forEach(pushReg);
+      (draft.filter.regions || []).forEach(pushReg);
+      if (nodeRegCounts.OTHER) pushReg("OTHER");
+
+      const draftRegSet = new Set((draft.filter.regions || []).map((r) => String(r).trim().toUpperCase()));
+      const maxSheetRegs = 12;
+      const hasMoreSheetRegs = availRegions.length > maxSheetRegs;
+      let shownSheetRegs = availRegions;
+      if (hasMoreSheetRegs && !sheetRegionsExpanded) {
+        const base = availRegions.slice(0, maxSheetRegs);
+        const baseSet = new Set(base.map((r) => r.toUpperCase()));
+        const extraSelected = availRegions.filter((r) => draftRegSet.has(r.toUpperCase()) && !baseSet.has(r.toUpperCase()));
+        shownSheetRegs = [...base, ...extraSelected];
+      }
+      const regPills =
+        shownSheetRegs
+          .map((code) => {
+            const on = draftRegSet.has(code.toUpperCase());
+            const cnt = nodeRegCounts[code.toUpperCase()] || 0;
+            const label = code.toUpperCase() === "OTHER" ? "其他" : code;
+            return `<button class="filter-pill num ${on ? "active" : ""}" data-sh-reg="${P.escapeHTML(code)}" title="${P.escapeHTML(P.regionLabel(code))}" type="button">${P.escapeHTML(label)}${cnt ? ` · ${cnt}` : ""}</button>`;
+          })
+          .join("") +
+        (hasMoreSheetRegs
+          ? `<button class="filter-pill more-pill num" id="btn-sh-more-regs" type="button">${sheetRegionsExpanded ? "收起地区" : `+${availRegions.length - shownSheetRegs.length} 地区`}</button>`
+          : "");
 
       const root = $("#sheet-root");
       root.innerHTML = `
@@ -1198,11 +1377,20 @@
         });
       });
 
+      $("#btn-sh-more-regs", root)?.addEventListener("click", () => {
+        sheetRegionsExpanded = !sheetRegionsExpanded;
+        renderSheet();
+      });
+
       $$("[data-sh-reg]", root).forEach((b) => {
         b.addEventListener("click", () => {
-          const set = new Set(draft.filter.regions || []);
-          set.has(b.dataset.shReg) ? set.delete(b.dataset.shReg) : set.add(b.dataset.shReg);
-          draft.filter.regions = Array.from(set);
+          const target = b.dataset.shReg;
+          const up = target.toUpperCase();
+          const list = (draft.filter.regions || []).filter(Boolean);
+          const exists = list.some((x) => String(x).trim().toUpperCase() === up);
+          draft.filter.regions = exists
+            ? list.filter((x) => String(x).trim().toUpperCase() !== up)
+            : [...list, target];
           renderSheet();
         });
       });
@@ -2300,7 +2488,7 @@
 
     $("#btn-src-copy", container)?.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(S.data.previewDae || "");
+        await P.copyText(S.data.previewDae || "");
         S.toast("已复制 config.dae");
       } catch {
         S.toast("复制失败", "warn");
@@ -2451,7 +2639,7 @@
     $$("[data-copy]", container).forEach((b) => {
       b.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(b.dataset.copy);
+          await P.copyText(b.dataset.copy);
           S.toast("已复制修复命令");
         } catch {
           S.toast("请手动复制命令", "warn");
@@ -3182,7 +3370,7 @@
       );
       $("#btn-copy-dae")?.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(res.configDae || "");
+          await P.copyText(res.configDae || "");
           S.toast("已复制 config.dae");
         } catch {
           S.toast("复制失败", "warn");

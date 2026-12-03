@@ -36,6 +36,7 @@ window.HonkStore = (() => {
     dirty: false,
     nodeRegionFilter: "ALL",
     nodeSearch: "",
+    regionsExpanded: false,
     collapsed: loadCollapsed()
   };
 

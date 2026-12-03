@@ -1000,6 +1000,39 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   color: var(--ink-2);
 }
 .tag-accent { background: var(--accent-soft); color: var(--accent); }
+.tag-region {
+  border: 1px solid transparent;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.tag-region:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.tag-region.custom {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.region-modal-node {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  background: var(--bg-soft);
+  margin-bottom: 14px;
+}
+.region-modal-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .filter-pills { display: flex; flex-wrap: wrap; gap: 6px; }
 .filter-pill {
@@ -1016,6 +1049,15 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
 }
 .filter-pill:hover { background: var(--bg-soft-hover); color: var(--ink); }
 .filter-pill.active { background: var(--accent); color: #fff; font-weight: 600; }
+.filter-pill.more-pill {
+  background: transparent;
+  color: var(--accent);
+  border: 1px dashed color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.filter-pill.more-pill:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 
 /* Soft Tonal Inputs (Stitch Style — Zero Harsh Border) */
 .form-grid {

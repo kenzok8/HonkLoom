@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	PanelVersion      = "v0.1.2"
+	PanelVersion      = "v0.1.3"
 	DefaultUpdateRepo = "kenzok8/HonkLoom"
 )
 
@@ -123,6 +123,10 @@ func (m *Manager) SetClashEndpoint(listen, secret string) {
 func (m *Manager) AppendLog(level, source, msg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.appendLogLocked(level, source, msg)
+}
+
+func (m *Manager) appendLogLocked(level, source, msg string) {
 	m.logs = append(m.logs, LogEntry{
 		Time:    time.Now().Format("15:04:05"),
 		Level:   level,
@@ -312,8 +316,45 @@ func (m *Manager) Restart() error {
 
 func (m *Manager) runServiceCmd(action string) error {
 	if _, err := os.Stat("/etc/init.d/honk"); err == nil {
+		if action == "start" {
+			setOpenWrtHonkUCI(true)
+			if err := runOpenWrtPreflight(); err != nil {
+				setOpenWrtHonkUCI(false)
+				m.appendLogLocked("error", "core", "启动前检查未通过: "+err.Error())
+				return err
+			}
+		}
 		if out, err := exec.Command("/etc/init.d/honk", action).CombinedOutput(); err != nil {
+			if action == "start" {
+				setOpenWrtHonkUCI(false)
+			}
 			return fmt.Errorf("init.d honk %s failed: %s", action, strings.TrimSpace(string(out)))
+		}
+		if action == "start" {
+			deadline := time.Now().Add(6 * time.Second)
+			for time.Now().Before(deadline) {
+				if m.coreActive() {
+					m.appendLogLocked("info", "core", "honk-core 服务已启动")
+					return nil
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			setOpenWrtHonkUCI(false)
+			hint := readRecentHonkSyslog()
+			if hint != "" {
+				m.appendLogLocked("error", "core", "honk-core 启动失败: "+hint)
+				return fmt.Errorf("honk-core 未能启动：%s", hint)
+			}
+			m.appendLogLocked("error", "core", "honk-core 启动超时，进程未运行")
+			return fmt.Errorf("honk-core 未能启动，请检查系统日志或配置")
+		}
+		if action == "stop" {
+			setOpenWrtHonkUCI(false)
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) && m.coreActive() {
+				time.Sleep(200 * time.Millisecond)
+			}
+			m.appendLogLocked("info", "core", "honk-core 服务已停止")
 		}
 		return nil
 	}
@@ -329,6 +370,52 @@ func (m *Manager) runServiceCmd(action string) error {
 	}
 	m.stopChild()
 	return nil
+}
+
+func setOpenWrtHonkUCI(enabled bool) {
+	if _, err := exec.LookPath("uci"); err != nil {
+		return
+	}
+	val := "0"
+	if enabled {
+		val = "1"
+		_ = exec.Command("uci", "-q", "set", "honk.main.initialized=1").Run()
+	}
+	_ = exec.Command("uci", "-q", "set", "honk.main.enabled="+val).Run()
+	_ = exec.Command("uci", "-q", "commit", "honk").Run()
+}
+
+func runOpenWrtPreflight() error {
+	if _, err := os.Stat("/usr/share/honk/control.sh"); err != nil {
+		return nil
+	}
+	out, err := exec.Command("/usr/share/honk/control.sh", "check").CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
+}
+
+func readRecentHonkSyslog() string {
+	if _, err := exec.LookPath("logread"); err != nil {
+		return ""
+	}
+	out, err := exec.Command("logread", "-l", "30").Output()
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		low := strings.ToLower(lines[i])
+		if strings.Contains(low, "honk") && (strings.Contains(low, "err") || strings.Contains(low, "fail") || strings.Contains(low, "refus")) {
+			return strings.TrimSpace(lines[i])
+		}
+	}
+	return ""
 }
 
 func hasSystemdUnit() bool {
