@@ -1440,22 +1440,24 @@
     renderCurrentPage();
   }
 
-  // ==================== 3. Routing (4 Clean Sub-tabs, Drag-to-Reorder + Source) ====================
+  // ==================== 3. Routing (5 Clean Sub-tabs, Drag-to-Reorder + Source) ====================
   function renderRouting(root) {
     const subTab = S.data.routingSubTab;
     root.innerHTML = `
       <div class="page-head">
         <div>
           <h1 class="page-title">分流</h1>
-          <p class="page-sub">常用场景与自定义规则均支持拖拽排序，支持导入配置与附加源码片段</p>
+          <p class="page-sub">常用场景、设备分流与自定义规则均支持拖拽排序，支持导入配置与附加源码片段</p>
         </div>
         <div class="head-right">
           <div class="segmented" role="tablist">
             <button class="seg-btn ${subTab === "presets" ? "active" : ""}" data-rt-sub="presets" type="button">常用场景</button>
+            <button class="seg-btn ${subTab === "devices" ? "active" : ""}" data-rt-sub="devices" type="button">设备</button>
             <button class="seg-btn ${subTab === "rules" ? "active" : ""}" data-rt-sub="rules" type="button">自定义规则</button>
             <button class="seg-btn ${subTab === "dns" ? "active" : ""}" data-rt-sub="dns" type="button">DNS</button>
             <button class="seg-btn ${subTab === "source" ? "active" : ""}" data-rt-sub="source" type="button">导入与源码</button>
           </div>
+          ${subTab === "devices" ? `<button class="btn btn-primary" id="btn-add-device" type="button">+ 添加设备</button>` : ""}
           ${subTab === "rules" ? `<button class="btn btn-primary" id="btn-add-rule" type="button">+ 添加规则</button>` : ""}
         </div>
       </div>
@@ -1469,10 +1471,12 @@
       });
     });
 
+    $("#btn-add-device")?.addEventListener("click", () => openDeviceRuleModal(-1));
     $("#btn-add-rule")?.addEventListener("click", () => openRuleModal(-1));
 
     const body = $("#rt-sub-body", root);
     if (subTab === "presets") renderRoutingPresets(body);
+    else if (subTab === "devices") renderRoutingDevices(body);
     else if (subTab === "rules") renderRoutingRules(body);
     else if (subTab === "dns") renderRoutingDNS(body);
     else renderRoutingSource(body);
@@ -2303,6 +2307,129 @@
     S.data.editingScenarioId = "";
     $("#sheet-root").innerHTML = "";
     renderCurrentPage();
+  }
+
+  function isValidDeviceTarget(raw) {
+    const s = String(raw || "").trim();
+    if (!s || /\s/.test(s)) return false;
+    const slash = s.indexOf("/");
+    const ip = slash >= 0 ? s.slice(0, slash) : s;
+    const prefixStr = slash >= 0 ? s.slice(slash + 1) : null;
+    if (prefixStr !== null && !/^\d+$/.test(prefixStr)) return false;
+
+    const v4Parts = ip.split(".");
+    if (v4Parts.length === 4 && v4Parts.every((p) => /^\d+$/.test(p) && Number(p) >= 0 && Number(p) <= 255)) {
+      return prefixStr === null || (Number(prefixStr) >= 0 && Number(prefixStr) <= 32);
+    }
+    if (ip.includes(":") && /^[0-9a-fA-F:]+$/.test(ip)) {
+      return prefixStr === null || (Number(prefixStr) >= 0 && Number(prefixStr) <= 128);
+    }
+    return false;
+  }
+
+  function renderRoutingDevices(container) {
+    const r = S.data.state.routing;
+    if (!Array.isArray(r.deviceRules)) r.deviceRules = [];
+    const rules = r.deviceRules;
+    const defPolicy = r.deviceDefaultPolicy === "direct" ? "direct" : "route";
+
+    const rows = rules.length
+      ? rules
+          .map((rule, idx) => {
+            const pol = rule.policy === "route" ? "route" : "direct";
+            return `
+          <div class="list-row" data-dev-row="${idx}">
+            <span class="drag-handle" title="按住上下拖动调整优先级" aria-label="拖动排序">${GRIP_SVG}</span>
+            <span class="rank-idx num">${idx + 1}</span>
+            <div class="row-main">
+              <div class="row-title">
+                <span class="mono">${P.escapeHTML(rule.target)}</span>
+                <span class="tag ${pol === "route" ? "tag-accent" : ""}">${pol === "route" ? "走分流" : "直连"}</span>
+              </div>
+              ${rule.note ? `<div class="row-sub">${P.escapeHTML(rule.note)}</div>` : ""}
+            </div>
+            <div class="row-right">
+              <select class="inline-select" data-dev-policy="${idx}">
+                <option value="direct" ${pol === "direct" ? "selected" : ""}>直连</option>
+                <option value="route" ${pol === "route" ? "selected" : ""}>走分流</option>
+              </select>
+              <label class="switch"><input type="checkbox" data-dev-toggle="${idx}" ${rule.enabled ? "checked" : ""} /><span class="switch-slider"></span></label>
+              <button class="btn btn-secondary btn-sm" data-dev-edit="${idx}" type="button">编辑</button>
+              <button class="btn btn-danger-text btn-sm" data-dev-del="${idx}" type="button">删除</button>
+            </div>
+          </div>`;
+          })
+          .join("")
+      : `<div class="empty-state">
+           <h3>暂未配置设备规则</h3>
+           <p>按局域网设备 IP 或 CIDR 指定直连或走分流。可将电视、NAS 等设为直连，或将上方默认策略设为直连后仅放行指定设备走分流。</p>
+         </div>`;
+
+    container.innerHTML = `
+      <div class="sheet-flush">
+        <div class="list-row">
+          <div class="row-main">
+            <div class="row-title">其它 LAN 设备默认</div>
+            <div class="row-sub">未命中下方列表的内网设备策略；默认直连匹配私有内网段，公网 IPv6 设备可手动添加前缀</div>
+          </div>
+          <div class="row-right">
+            <select id="rt-device-default" class="inline-select">
+              <option value="route" ${defPolicy === "route" ? "selected" : ""}>跟随分流规则</option>
+              <option value="direct" ${defPolicy === "direct" ? "selected" : ""}>直连</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        ${
+          rules.length
+            ? `<div class="sheet-head" style="margin-bottom:8px;padding:0 4px">
+                 <span class="section-label">设备策略（优先于域名与场景规则，自上而下匹配，按住 ≡ 上下拖动排序）</span>
+                 <span class="small muted num">共 ${rules.length} 条</span>
+               </div>`
+            : ""
+        }
+        <div class="sheet-flush" id="device-rules-drag-list">${rows}</div>
+      </div>
+    `;
+
+    $("#rt-device-default", container)?.addEventListener("change", (e) => {
+      S.data.state.routing.deviceDefaultPolicy = e.target.value;
+      S.markDirty();
+    });
+    $$("[data-dev-policy]", container).forEach((sel) => {
+      sel.addEventListener("change", () => {
+        S.data.state.routing.deviceRules[Number(sel.dataset.devPolicy)].policy = sel.value;
+        S.markDirty();
+        renderRoutingDevices(container);
+      });
+    });
+    $$("[data-dev-toggle]", container).forEach((chk) => {
+      chk.addEventListener("change", () => {
+        S.data.state.routing.deviceRules[Number(chk.dataset.devToggle)].enabled = chk.checked;
+        S.markDirty();
+      });
+    });
+    $$("[data-dev-edit]", container).forEach((b) => {
+      b.addEventListener("click", () => openDeviceRuleModal(Number(b.dataset.devEdit)));
+    });
+    $$("[data-dev-del]", container).forEach((b) => {
+      b.addEventListener("click", () => {
+        S.data.state.routing.deviceRules.splice(Number(b.dataset.devDel), 1);
+        S.markDirty();
+        renderRoutingDevices(container);
+      });
+    });
+
+    attachVerticalDragReorder($("#device-rules-drag-list", container), "[data-dev-row]", (from, to) => {
+      const list = S.data.state.routing.deviceRules;
+      const [moved] = list.splice(from, 1);
+      list.splice(to, 0, moved);
+      S.markDirty();
+      renderRoutingDevices(container);
+      S.toast("设备策略顺序已调整");
+    });
   }
 
   function renderRoutingRules(container) {
@@ -3286,6 +3413,67 @@
     } catch (e) {
       S.toast(e.message || "配置校验失败", "err");
     }
+  }
+
+  function openDeviceRuleModal(editIdx = -1) {
+    if (!Array.isArray(S.data.state.routing.deviceRules)) S.data.state.routing.deviceRules = [];
+    const list = S.data.state.routing.deviceRules;
+    const isEdit = editIdx >= 0 && list[editIdx];
+    const defaultPolicy = S.data.state.routing.deviceDefaultPolicy === "direct" ? "route" : "direct";
+    const existing = isEdit ? list[editIdx] : { target: "", policy: defaultPolicy, note: "" };
+    openModal(
+      isEdit ? "编辑设备规则" : "添加设备规则",
+      `
+        <div class="form-grid">
+          <label class="field full">
+            <span>设备 IP 或 CIDR</span>
+            <input type="text" id="dev-target" value="${P.escapeHTML(existing.target || "")}" placeholder="例如：192.168.1.23 或 192.168.1.0/24" />
+          </label>
+          <label class="field full">
+            <span>策略</span>
+            <select id="dev-policy">
+              <option value="direct" ${existing.policy === "direct" ? "selected" : ""}>直连（不走代理分流）</option>
+              <option value="route" ${existing.policy === "route" ? "selected" : ""}>走分流（跟随域名与场景规则）</option>
+            </select>
+          </label>
+          <label class="field full">
+            <span>备注（可选）</span>
+            <input type="text" id="dev-note" value="${P.escapeHTML(existing.note || "")}" placeholder="例如：客厅电视 / NAS / 工作电脑" />
+          </label>
+        </div>
+      `,
+      `
+        <button class="btn btn-ghost" data-close-modal type="button">取消</button>
+        <button class="btn btn-primary" id="btn-save-device" type="button">${isEdit ? "保存修改" : "添加"}</button>
+      `
+    );
+
+    $("#btn-save-device")?.addEventListener("click", () => {
+      const target = $("#dev-target").value.trim();
+      if (!isValidDeviceTarget(target)) {
+        S.toast("请填写有效的 IP 或 CIDR，例如 192.168.1.23 或 192.168.1.0/24", "warn");
+        return;
+      }
+      const policy = $("#dev-policy").value === "route" ? "route" : "direct";
+      const note = $("#dev-note").value.trim();
+      if (isEdit) {
+        const cur = list[editIdx];
+        cur.target = target;
+        cur.policy = policy;
+        cur.note = note;
+      } else {
+        list.push({
+          id: `dev-${Date.now()}`,
+          enabled: true,
+          target,
+          policy,
+          note
+        });
+      }
+      S.markDirty();
+      closeModal();
+      renderCurrentPage();
+    });
   }
 
   function openRuleModal(editIdx = -1) {

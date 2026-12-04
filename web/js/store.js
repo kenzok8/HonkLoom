@@ -16,7 +16,7 @@ window.HonkStore = (() => {
     tab: "overview",
     overviewGroupId: "",
     nodesSubTab: "subs",       // subs | groups
-    routingSubTab: "presets",  // presets | rules | dns | source
+    routingSubTab: "presets",  // presets | devices | rules | dns | source
     settingsSubTab: "doctor",  // doctor | updates | advanced | history
     trafficWindow: "30m",      // 5m | 30m | 1h
     editingGroupIndex: -1,

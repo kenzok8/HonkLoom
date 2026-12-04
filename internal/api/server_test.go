@@ -55,3 +55,31 @@ func TestPBKDF2PasswordHash(t *testing.T) {
 		t.Fatalf("expected wrong password to fail")
 	}
 }
+
+func TestAPISaveStateValidatesDeviceRouting(t *testing.T) {
+	dir := t.TempDir()
+	mgr := daemon.NewManager("/usr/bin/honk-core", filepath.Join(dir, "config.dae"), true)
+	srv, err := NewServer(filepath.Join(dir, "state.json"), "/usr/bin/honk-core", 2027, true, mgr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Routes()
+
+	// Reject invalid IP/CIDR
+	badBody := `{"revision":"rev-1","routing":{"deviceDefaultPolicy":"route","deviceRules":[{"id":"d1","enabled":true,"target":"not-an-ip","policy":"direct"}]}}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/state", bytes.NewBufferString(badBody))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid device target, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Accept valid IP + CIDR + default direct
+	goodBody := `{"revision":"rev-1","routing":{"deviceDefaultPolicy":"direct","deviceRules":[{"id":"d1","enabled":true,"target":"192.168.1.10","policy":"route","note":"PC"}]}}`
+	req2 := httptest.NewRequest(http.MethodPut, "/api/v1/state", bytes.NewBufferString(goodBody))
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid device routing, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}

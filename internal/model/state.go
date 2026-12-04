@@ -1,8 +1,11 @@
 package model
 
 import (
+	"fmt"
 	"net"
+	"net/netip"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -133,21 +136,80 @@ type ScenarioOverride struct {
 	Outbound string   `json:"outbound,omitempty"` // Optional outbound override
 }
 
+type DeviceRule struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+	Target  string `json:"target"`         // IPv4/IPv6 IP or CIDR
+	Policy  string `json:"policy"`         // direct | route
+	Note    string `json:"note,omitempty"` // Optional device label
+}
+
 type RoutingConfig struct {
-	PrivateDirect     bool                        `json:"privateDirect"`
-	ChinaDirect       bool                        `json:"chinaDirect"`
-	BlockAds          bool                        `json:"blockAds"`
-	AISplit           bool                        `json:"aiSplit"`
-	AIGroup           string                      `json:"aiGroup"`
-	MediaSplit        bool                        `json:"mediaSplit"`
-	MediaGroup        string                      `json:"mediaGroup"`
-	SteamDirect       bool                        `json:"steamDirect"`
-	BlockQUIC         bool                        `json:"blockQuic"`
-	Fallback          string                      `json:"fallback"`
-	ScenarioOrder     []string                    `json:"scenarioOrder,omitempty"`
-	ScenarioOverrides map[string]ScenarioOverride `json:"scenarioOverrides,omitempty"`
-	RawRoutingSnippet string                      `json:"rawRoutingSnippet,omitempty"`
-	CustomRules       []CustomRule                `json:"customRules"`
+	PrivateDirect       bool                        `json:"privateDirect"`
+	ChinaDirect         bool                        `json:"chinaDirect"`
+	BlockAds            bool                        `json:"blockAds"`
+	AISplit             bool                        `json:"aiSplit"`
+	AIGroup             string                      `json:"aiGroup"`
+	MediaSplit          bool                        `json:"mediaSplit"`
+	MediaGroup          string                      `json:"mediaGroup"`
+	SteamDirect         bool                        `json:"steamDirect"`
+	BlockQUIC           bool                        `json:"blockQuic"`
+	Fallback            string                      `json:"fallback"`
+	ScenarioOrder       []string                    `json:"scenarioOrder,omitempty"`
+	ScenarioOverrides   map[string]ScenarioOverride `json:"scenarioOverrides,omitempty"`
+	RawRoutingSnippet   string                      `json:"rawRoutingSnippet,omitempty"`
+	CustomRules         []CustomRule                `json:"customRules"`
+	DeviceDefaultPolicy string                      `json:"deviceDefaultPolicy,omitempty"` // route (default) | direct
+	DeviceRules         []DeviceRule                `json:"deviceRules,omitempty"`
+}
+
+// NormalizeDeviceTarget validates an IP or CIDR and returns canonical CIDR notation.
+func NormalizeDeviceTarget(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", fmt.Errorf("设备 IP 或 CIDR 不能为空")
+	}
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || !p.IsValid() || p.Addr().Zone() != "" {
+			return "", fmt.Errorf("无效的 CIDR：%s", s)
+		}
+		return p.Masked().String(), nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil || !a.IsValid() || a.Zone() != "" {
+		return "", fmt.Errorf("无效的 IP 地址：%s", s)
+	}
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()).String(), nil
+}
+
+// ValidateDeviceRouting validates and normalizes device routing fields in place.
+func ValidateDeviceRouting(r *RoutingConfig) error {
+	if r == nil {
+		return nil
+	}
+	def := strings.ToLower(strings.TrimSpace(r.DeviceDefaultPolicy))
+	switch def {
+	case "", "route", "direct":
+		r.DeviceDefaultPolicy = def
+	default:
+		return fmt.Errorf("无效的其它 LAN 设备默认策略：%s", r.DeviceDefaultPolicy)
+	}
+	for i := range r.DeviceRules {
+		rule := &r.DeviceRules[i]
+		rule.Target = strings.TrimSpace(rule.Target)
+		if _, err := NormalizeDeviceTarget(rule.Target); err != nil {
+			return err
+		}
+		pol := strings.ToLower(strings.TrimSpace(rule.Policy))
+		if pol != "direct" && pol != "route" {
+			return fmt.Errorf("设备 %s 的策略无效：%s", rule.Target, rule.Policy)
+		}
+		rule.Policy = pol
+		rule.Note = strings.TrimSpace(rule.Note)
+	}
+	return nil
 }
 
 type GeoDataConfig struct {

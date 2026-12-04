@@ -120,3 +120,76 @@ func TestRenderDeduplicatesCanonicalNodesAndSupportsCustomRegionGroups(t *testin
 		t.Fatalf("expected custom region group to emit exact matched node tags:\n%s", out.ConfigDAE)
 	}
 }
+
+func TestRenderDeviceRoutingCompatAndPolicies(t *testing.T) {
+	// 1. Backward compatibility: legacy state without device fields produces no device block.
+	base := model.DefaultState()
+	baseOut := Render(base, 2027)
+	if strings.Contains(baseOut.ConfigDAE, "device-routing") || strings.Contains(baseOut.ConfigDAE, "sip(") {
+		t.Fatalf("legacy state must not emit device routing rules:\n%s", baseOut.ConfigDAE)
+	}
+
+	// 2. Default follow-routing + specific direct devices (blacklist mode).
+	st := model.DefaultState()
+	st.Routing.DeviceDefaultPolicy = "route"
+	st.Routing.DeviceRules = []model.DeviceRule{
+		{ID: "d1", Enabled: true, Target: "192.168.1.23", Policy: "direct", Note: "TV"},
+		{ID: "d2", Enabled: true, Target: "192.168.1.34/32", Policy: "direct"},
+		{ID: "d3", Enabled: false, Target: "192.168.1.99", Policy: "direct"},
+		{ID: "d4", Enabled: true, Target: "fd00::10", Policy: "direct"},
+	}
+	out := Render(st, 2027)
+	wantDirect := "sip(192.168.1.23/32, 192.168.1.34/32, 'fd00::10/128') && !dport(53) -> direct(must)"
+	if !strings.Contains(out.ConfigDAE, wantDirect) {
+		t.Fatalf("expected %q in config.dae:\n%s", wantDirect, out.ConfigDAE)
+	}
+	if strings.Contains(out.ConfigDAE, "192.168.1.99") {
+		t.Fatalf("disabled device rule must not be rendered")
+	}
+	idxDev := strings.Index(out.ConfigDAE, wantDirect)
+	idxCN := strings.Index(out.ConfigDAE, "domain(geosite: cn) -> direct")
+	if !(idxDev > 0 && idxCN > idxDev) {
+		t.Fatalf("device routing rules must appear before domain rules (dev=%d, cn=%d)", idxDev, idxCN)
+	}
+
+	// 3. Default direct + single device allowed to follow routing (whitelist mode).
+	st2 := model.DefaultState()
+	st2.Routing.DeviceDefaultPolicy = "direct"
+	st2.Routing.DeviceRules = []model.DeviceRule{
+		{ID: "d1", Enabled: true, Target: "192.168.1.10", Policy: "route", Note: "Workstation"},
+	}
+	out2 := Render(st2, 2027)
+	wantWL := "sip(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 'fc00::/7', 'fe80::/10') && !sip(192.168.1.10/32) && !dport(53) -> direct(must)"
+	if !strings.Contains(out2.ConfigDAE, wantWL) {
+		t.Fatalf("expected whitelist catch-all %q in config.dae:\n%s", wantWL, out2.ConfigDAE)
+	}
+
+	// 4. Overlapping top-down order: specific direct before subnet route, with default direct.
+	st3 := model.DefaultState()
+	st3.Routing.DeviceDefaultPolicy = "direct"
+	st3.Routing.DeviceRules = []model.DeviceRule{
+		{ID: "d1", Enabled: true, Target: "192.168.1.23", Policy: "direct"},
+		{ID: "d2", Enabled: true, Target: "192.168.1.5/24", Policy: "route"},
+	}
+	out3 := Render(st3, 2027)
+	wantFirst := "sip(192.168.1.23/32) && !dport(53) -> direct(must)"
+	wantSecond := "sip(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 'fc00::/7', 'fe80::/10') && !sip(192.168.1.0/24) && !dport(53) -> direct(must)"
+	idx1 := strings.Index(out3.ConfigDAE, wantFirst)
+	idx2 := strings.Index(out3.ConfigDAE, wantSecond)
+	if !(idx1 > 0 && idx2 > idx1) {
+		t.Fatalf("expected ordered overlap rules:\n%s", out3.ConfigDAE)
+	}
+
+	// 5. Reverse overlap: specific route before subnet direct, with default route.
+	st4 := model.DefaultState()
+	st4.Routing.DeviceDefaultPolicy = "route"
+	st4.Routing.DeviceRules = []model.DeviceRule{
+		{ID: "d1", Enabled: true, Target: "192.168.1.10", Policy: "route"},
+		{ID: "d2", Enabled: true, Target: "192.168.1.0/24", Policy: "direct"},
+	}
+	out4 := Render(st4, 2027)
+	wantRev := "sip(192.168.1.0/24) && !sip(192.168.1.10/32) && !dport(53) -> direct(must)"
+	if !strings.Contains(out4.ConfigDAE, wantRev) {
+		t.Fatalf("expected reverse overlap rule %q:\n%s", wantRev, out4.ConfigDAE)
+	}
+}

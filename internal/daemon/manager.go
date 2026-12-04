@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	PanelVersion      = "v0.1.3"
+	PanelVersion      = "v0.1.4"
 	DefaultUpdateRepo = "kenzok8/HonkLoom"
 )
 

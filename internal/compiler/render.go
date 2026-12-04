@@ -439,6 +439,15 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 	b.WriteString("    l4proto(udp) && dport(123) -> direct\n")
 	b.WriteString("    domain(connectivitycheck.gstatic.com, msftconnecttest.com) -> direct\n")
 
+	// Per-device source IP routing (above custom domain rules and scenarios)
+	if devLines := renderDeviceRoutingLines(st.Routing); len(devLines) > 0 {
+		b.WriteString("    # honkloom:device-routing-begin\n")
+		for _, ln := range devLines {
+			fmt.Fprintf(&b, "    %s\n", ln)
+		}
+		b.WriteString("    # honkloom:device-routing-end\n")
+	}
+
 	// User custom rules (highest priority after anti-lockout guards)
 	for _, r := range st.Routing.CustomRules {
 		if !r.Enabled || strings.TrimSpace(r.Value) == "" {
@@ -636,6 +645,77 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 		ConfigDAE:  b.String(),
 		SecretsDAE: sb.String(),
 	}
+}
+
+var privateLANCIDRs = []string{
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"'fc00::/7'",
+	"'fe80::/10'",
+}
+
+func formatSipArg(cidr string) string {
+	if strings.Contains(cidr, ":") {
+		return "'" + cidr + "'"
+	}
+	return cidr
+}
+
+func renderDeviceRoutingLines(r model.RoutingConfig) []string {
+	var lines []string
+	var pendingDirect []string
+	seenPending := map[string]bool{}
+	var excludedRoute []string
+	seenExcluded := map[string]bool{}
+
+	flushDirect := func() {
+		if len(pendingDirect) == 0 {
+			return
+		}
+		if len(excludedRoute) == 0 {
+			lines = append(lines, fmt.Sprintf("sip(%s) && !dport(53) -> direct(must)", strings.Join(pendingDirect, ", ")))
+		} else {
+			lines = append(lines, fmt.Sprintf("sip(%s) && !sip(%s) && !dport(53) -> direct(must)", strings.Join(pendingDirect, ", "), strings.Join(excludedRoute, ", ")))
+		}
+		pendingDirect = nil
+		seenPending = map[string]bool{}
+	}
+
+	for _, rule := range r.DeviceRules {
+		if !rule.Enabled {
+			continue
+		}
+		cidr, err := model.NormalizeDeviceTarget(rule.Target)
+		if err != nil {
+			continue
+		}
+		arg := formatSipArg(cidr)
+		switch strings.ToLower(strings.TrimSpace(rule.Policy)) {
+		case "direct":
+			if !seenPending[arg] {
+				seenPending[arg] = true
+				pendingDirect = append(pendingDirect, arg)
+			}
+		case "route":
+			// Flush earlier direct rules before adding exclusions so top-down order holds.
+			flushDirect()
+			if !seenExcluded[arg] {
+				seenExcluded[arg] = true
+				excludedRoute = append(excludedRoute, arg)
+			}
+		}
+	}
+	flushDirect()
+
+	if strings.ToLower(strings.TrimSpace(r.DeviceDefaultPolicy)) == "direct" {
+		if len(excludedRoute) == 0 {
+			lines = append(lines, fmt.Sprintf("sip(%s) && !dport(53) -> direct(must)", strings.Join(privateLANCIDRs, ", ")))
+		} else {
+			lines = append(lines, fmt.Sprintf("sip(%s) && !sip(%s) && !dport(53) -> direct(must)", strings.Join(privateLANCIDRs, ", "), strings.Join(excludedRoute, ", ")))
+		}
+	}
+	return lines
 }
 
 func normalizeHonkPolicy(p string) string {

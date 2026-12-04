@@ -362,6 +362,10 @@ func (s *Server) handleSaveState(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	if err := model.ValidateDeviceRouting(&incoming.Routing); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if incoming.Revision != "" && incoming.Revision != s.state.Revision {
