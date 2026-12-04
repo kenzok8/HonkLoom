@@ -3456,13 +3456,16 @@
       }
       const policy = $("#dev-policy").value === "route" ? "route" : "direct";
       const note = $("#dev-note").value.trim();
-      if (isEdit) {
-        const cur = list[editIdx];
+      // Always read the live state array in case background refresh replaced S.data.state.
+      if (!Array.isArray(S.data.state.routing.deviceRules)) S.data.state.routing.deviceRules = [];
+      const liveList = S.data.state.routing.deviceRules;
+      if (isEdit && liveList[editIdx]) {
+        const cur = liveList[editIdx];
         cur.target = target;
         cur.policy = policy;
         cur.note = note;
       } else {
-        list.push({
+        liveList.push({
           id: `dev-${Date.now()}`,
           enabled: true,
           target,

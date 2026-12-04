@@ -162,7 +162,7 @@ window.HonkStore = (() => {
     if (!data.auth.authenticated) return;
     const res = await request("/api/v1/bootstrap");
     data.runtime = res.runtime;
-    if (!data.dirty && data.editingGroupIndex < 0 && !data.editingScenarioId) {
+    if (!data.dirty && data.editingGroupIndex < 0 && !data.editingScenarioId && !document.getElementById("active-modal")) {
       data.state = res.state;
       data.doctor = res.doctor;
     }
@@ -181,6 +181,7 @@ window.HonkStore = (() => {
   async function saveState() {
     const res = await request("/api/v1/state", { method: "PUT", body: JSON.stringify(data.state) });
     data.state = res.state;
+    data.previewDae = "";
     clearDirty();
     return res;
   }
@@ -194,6 +195,7 @@ window.HonkStore = (() => {
     });
     data.state = res.state;
     data.runtime = res.runtime;
+    data.previewDae = "";
     clearDirty();
     return res;
   }
