@@ -353,6 +353,7 @@ def build_apk(
             "--info", "license:MIT",
             "--info", "url:https://github.com/kenzok8/HonkLoom",
             "--script", f"post-install:{pi_path}",
+            "--script", f"post-upgrade:{pi_path}",
             "--script", f"pre-deinstall:{pr_path}",
             "--files", str(root_dir),
             "--output", str(out_path),
