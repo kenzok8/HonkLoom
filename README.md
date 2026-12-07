@@ -80,20 +80,17 @@ curl -fsSL https://raw.githubusercontent.com/kenzok8/HonkLoom/main/scripts/insta
 
 安装完成后访问：`http://<设备IP>:2027`
 
-### 2. OpenWrt 独立软件源（长期通过 `apk` / `opkg` 升级，不干扰官方包）
+### 2. OpenWrt 一键配置独立软件源（长期通过 `apk` / `opkg` 升级，不干扰官方包）
 
-仅包含 `honkloom` 包，使用与 `openwrt-feed` 同一把签名公钥（`dllkids-feed.pub.pem` / `dllkids-feed.pub`）：
+自动安装签名公钥、识别 OpenWrt 25.12 (`apk`) / 24.10 (`opkg`) 与设备架构并刷新索引：
 
-- **OpenWrt 25.12 (`apk`)**：先安装公钥到 `/etc/apk/keys/dllkids-feed.pub.pem`，再在 `/etc/apk/repositories.d/customfeeds.list` 添加：
-  ```text
-  https://down.dllkids.xyz/openwrt-feed/honkloom/25.12/<你的DISTRIB_ARCH>/packages.adb
-  ```
-- **OpenWrt 24.10 (`opkg`)**：先安装公钥到 `/etc/opkg/keys/`，再在 `/etc/opkg/customfeeds.conf` 添加：
-  ```text
-  src/gz honkloom https://down.dllkids.xyz/openwrt-feed/honkloom/24.10/<你的DISTRIB_ARCH>
-  ```
+```sh
+# 仅挂 honkloom 独立子源
+wget -qO- https://down.dllkids.xyz/openwrt-feed/openwrt-feed-setup.sh | sh -s -- honkloom
 
-公钥地址：`https://down.dllkids.xyz/openwrt-feed/keys/dllkids-feed.pub.pem`（25.12）/ `https://down.dllkids.xyz/openwrt-feed/keys/dllkids-feed.pub`（24.10）。
+# 同时挂 honk + honkloom 两个独立子源（推荐搭配 openwrt-honk 使用）
+wget -qO- https://down.dllkids.xyz/openwrt-feed/openwrt-feed-setup.sh | sh -s -- honk honkloom
+```
 
 ### 3. 各平台手动安装包（[Releases](https://github.com/kenzok8/HonkLoom/releases)）
 
