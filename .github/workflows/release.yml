@@ -81,8 +81,8 @@ jobs:
             ls $pat >/dev/null
           done
           for arch in x86_64 aarch64_generic aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76 arm_cortex-a7_neon-vfpv4 arm_cortex-a9; do
-            ls "honkloom_*_openwrt-25.12_${arch}.apk" >/dev/null
-            ls "honkloom_*_openwrt-24.10_${arch}.ipk" >/dev/null
+            ls honkloom_*_openwrt-25.12_"${arch}".apk >/dev/null
+            ls honkloom_*_openwrt-24.10_"${arch}".ipk >/dev/null
             ls "feed/24.10/${arch}/honkloom_"*.ipk >/dev/null
             ls "feed/25.12/${arch}/honkloom-"*.apk >/dev/null
           done
