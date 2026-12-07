@@ -1,6 +1,6 @@
 APP_NAME := honkloom
 BUILD_DIR := dist
-VERSION ?= v0.2.0
+VERSION ?= v0.3.0
 DEFAULT_REPO ?= kenzok8/HonkLoom
 LDFLAGS := -s -w -X honkloom/internal/daemon.PanelVersion=$(VERSION) -X honkloom/internal/daemon.DefaultUpdateRepo=$(DEFAULT_REPO)
 

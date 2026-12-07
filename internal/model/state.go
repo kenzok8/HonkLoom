@@ -104,11 +104,13 @@ type Node struct {
 	SubTag       string `json:"subTag,omitempty"`
 	Region       string `json:"region"`
 	RegionCustom bool   `json:"regionCustom,omitempty"`
+	NameCustom   bool   `json:"nameCustom,omitempty"`
 	Enabled      bool   `json:"enabled"`
-	LatencyMs int    `json:"latencyMs"` // -1 untested, 0 timeout, >0 ms
-	Alive     bool   `json:"alive"`
-	UDPOnly   bool   `json:"udpOnly,omitempty"`
-	CheckedAt string `json:"checkedAt,omitempty"`
+	LatencyMs    int    `json:"latencyMs"` // -1 untested, 0 timeout, >0 ms
+	Alive        bool   `json:"alive"`
+	UDPOnly      bool   `json:"udpOnly,omitempty"`
+	ProbeMode    string `json:"probeMode,omitempty"` // proxy | tcp
+	CheckedAt    string `json:"checkedAt,omitempty"`
 }
 
 type GroupFilter struct {

@@ -328,14 +328,17 @@
 
       <!-- Exit Node Selector (Single Active Group) -->
       <section class="sheet">
-        <div class="sheet-head ${ovCollapsed ? "compact" : ""}">
+        <div class="sheet-head ov-group-head ${ovCollapsed ? "compact" : ""}">
           <div class="group-tabs">${groupTabsHTML}</div>
-          <div class="sheet-actions">
-            <button class="text-action" id="btn-ov-speedtest" type="button">
-              <svg width="14" height="14" viewBox="0 0 20 20" fill="none"><path d="M11 2.5L4.5 11H10L9 17.5L15.5 9H10L11 2.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-              <span>测速</span>
-            </button>
-            ${collapseBtnHTML("overviewNodes")}
+          <div class="sheet-actions ov-group-actions">
+            <span class="section-label ov-mobile-label">出口节点</span>
+            <div class="ov-action-btns">
+              <button class="text-action" id="btn-ov-speedtest" type="button">
+                <svg width="14" height="14" viewBox="0 0 20 20" fill="none"><path d="M11 2.5L4.5 11H10L9 17.5L15.5 9H10L11 2.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+                <span>测速</span>
+              </button>
+              ${collapseBtnHTML("overviewNodes")}
+            </div>
           </div>
         </div>
         ${ovCollapsed ? ovCollapsedHTML : `<div class="node-grid">${nodeTilesHTML}</div>`}
@@ -548,88 +551,9 @@
   }
 
   async function renderTraffic(root) {
-    const win = S.data.trafficWindow || "30m";
-    if (!S.data.traffic || S.data.traffic.window !== win) {
-      try {
-        S.data.traffic = await S.request(`/api/v1/traffic?window=${encodeURIComponent(win)}`);
-      } catch (e) {
-        S.toast(e.message, "err");
-      }
+    if (window.HonkTraffic) {
+      await window.HonkTraffic.render(root, { S, P });
     }
-    const tf = S.data.traffic || { window: win, totalDownload: 0, totalUpload: 0, activeConns: 0, samples: [], topProxies: [], topDomains: [] };
-    const rt = S.data.runtime || {};
-
-    root.innerHTML = `
-      <div class="page-head">
-        <div>
-          <h1 class="page-title">流量</h1>
-          <p class="page-sub">实时速率趋势与主要出口 / 域名占比</p>
-        </div>
-        <div class="head-right">
-          <div class="segmented" role="tablist" aria-label="时间窗口">
-            <button class="seg-btn ${win === "5m" ? "active" : ""}" data-tf-win="5m" type="button">5 分钟</button>
-            <button class="seg-btn ${win === "30m" ? "active" : ""}" data-tf-win="30m" type="button">30 分钟</button>
-            <button class="seg-btn ${win === "1h" ? "active" : ""}" data-tf-win="1h" type="button">1 小时</button>
-          </div>
-          <button class="btn btn-secondary btn-sm" id="btn-tf-refresh" type="button">刷新</button>
-        </div>
-      </div>
-
-      <section class="sheet">
-        <div class="traffic-summary-row">
-          <div class="traffic-metrics mono num">
-            <div class="traffic-metric">
-              <span class="status-dot" style="background:var(--accent)"></span>
-              <span class="traffic-metric-label">下载</span>
-              <span class="traffic-metric-val">${P.formatSpeed(rt.downloadBps || 0)}</span>
-              <span class="small muted">(${P.formatBytes(tf.totalDownload || 0)})</span>
-            </div>
-            <div class="traffic-metric">
-              <span class="status-dot" style="background:#7c6ef6"></span>
-              <span class="traffic-metric-label">上传</span>
-              <span class="traffic-metric-val">${P.formatSpeed(rt.uploadBps || 0)}</span>
-              <span class="small muted">(${P.formatBytes(tf.totalUpload || 0)})</span>
-            </div>
-            <div class="traffic-metric">
-              <span class="traffic-metric-label">活跃连接</span>
-              <span class="traffic-metric-val">${tf.activeConns ?? rt.activeConns ?? 0}</span>
-            </div>
-          </div>
-        </div>
-        <div class="spark-wrap">${renderSparklineSVG(tf.samples)}</div>
-      </section>
-
-      <div class="traffic-rank-grid">
-        <section class="sheet">
-          <div class="sheet-head">
-            <span class="section-label">Top 出口节点</span>
-            <span class="small muted">下载蓝 · 上传紫</span>
-          </div>
-          ${renderRankListHTML(tf.topProxies, true)}
-        </section>
-        <section class="sheet">
-          <div class="sheet-head">
-            <span class="section-label">Top 域名</span>
-            <span class="small muted">按累计流量排序</span>
-          </div>
-          ${renderRankListHTML(tf.topDomains, false)}
-        </section>
-      </div>
-    `;
-
-    $$("[data-tf-win]", root).forEach((b) => {
-      b.addEventListener("click", async () => {
-        S.data.trafficWindow = b.dataset.tfWin;
-        S.data.traffic = null;
-        await renderTraffic(root);
-      });
-    });
-
-    $("#btn-tf-refresh", root)?.addEventListener("click", async () => {
-      S.data.traffic = null;
-      await renderTraffic(root);
-      S.toast("流量数据已刷新");
-    });
   }
 
   // ==================== 2. Nodes & Groups (2 Sub-tabs + Right Inspector Sheet) ====================
@@ -786,7 +710,7 @@
             </div>
             <div class="row-right" style="gap:6px">
               ${lat}
-              <button class="btn btn-secondary btn-sm" data-node-copy="${P.escapeHTML(n.uri || "")}" type="button">分享</button>
+              <button class="btn btn-secondary btn-sm" data-node-edit="${P.escapeHTML(n.id)}" type="button">编辑</button>
               <button class="btn btn-ghost btn-sm" data-node-del="${P.escapeHTML(n.id)}" type="button" title="移除节点">✕</button>
             </div>
           </div>`;
@@ -872,7 +796,7 @@
                     <input type="checkbox" data-node-toggle="${P.escapeHTML(n.id)}" ${n.enabled ? "checked" : ""} />
                     <span class="switch-slider"></span>
                   </label>
-                  <button class="btn btn-ghost btn-sm row-hover-btn" data-node-copy="${P.escapeHTML(n.uri || "")}" type="button">复制</button>
+                  <button class="btn btn-ghost btn-sm row-hover-btn" data-node-edit="${P.escapeHTML(n.id)}" type="button">编辑</button>
                   <button class="btn btn-ghost btn-sm row-hover-btn" data-node-del="${P.escapeHTML(n.id)}" type="button">移除</button>
                 </div>
               </div>`;
@@ -1008,16 +932,8 @@
       });
     });
 
-    $$("[data-node-copy]", container).forEach((b) => {
-      b.addEventListener("click", async () => {
-        if (!b.dataset.nodeCopy) return;
-        try {
-          await P.copyText(b.dataset.nodeCopy);
-          S.toast("已复制节点分享链接");
-        } catch {
-          S.toast("复制失败", "warn");
-        }
-      });
+    $$("[data-node-edit]", container).forEach((b) => {
+      b.addEventListener("click", () => openEditNodeModal(b.dataset.nodeEdit));
     });
 
     $$("[data-sub-refresh]", container).forEach((b) => {
@@ -3511,11 +3427,11 @@
   }
 
   async function runNodeSpeedtest() {
-    S.toast("正在并发测速…");
+    S.toast("正在执行端到端并发测速…");
     try {
       const res = await S.request("/api/v1/probe/nodes", { method: "POST" });
       S.data.state = res.state;
-      S.toast("全节点测速已完成");
+      S.toast(res.probeMode === "proxy" ? "真代理端到端测速已完成" : "核心未运行，已使用 TCP 握手测速（仅供参考）");
       renderCurrentPage();
     } catch (e) {
       S.toast(e.message, "err");
@@ -3586,6 +3502,85 @@
         S.toast(err.message, "err");
         btn.disabled = false;
         btn.textContent = isNodes ? "解析并导入" : "抓取并添加";
+      }
+    });
+  }
+
+  function openEditNodeModal(nodeId) {
+    const node = (S.data.state.nodes || []).find((n) => n.id === nodeId);
+    if (!node) return;
+    const isSubNode = Boolean(node.subId);
+    openModal(
+      "编辑节点",
+      `
+        <div class="form-grid">
+          <label class="field">
+            <span>节点名称</span>
+            <input type="text" id="enode-name" value="${P.escapeHTML(node.name || "")}" placeholder="节点显示名称" />
+          </label>
+          <label class="field">
+            <span>地区标签</span>
+            <input type="text" id="enode-region" value="${P.escapeHTML(node.region || "OTHER")}" placeholder="如 HK / SG / JP / 家宽" />
+          </label>
+          <label class="field full">
+            <span>节点链接（URI）</span>
+            <textarea id="enode-uri" class="code-editor" style="min-height:92px">${P.escapeHTML(node.uri || "")}</textarea>
+          </label>
+        </div>
+        ${
+          isSubNode
+            ? `<div class="list-row" style="padding:10px 0 0;border-bottom:none">
+                 <div class="row-main">
+                   <div class="row-title" style="font-size:13px">修改链接后转为自有节点</div>
+                   <div class="row-sub">防止下次刷新订阅时覆盖自定义参数；仅改名称和地区会自动保留</div>
+                 </div>
+                 <label class="switch"><input type="checkbox" id="enode-detach" checked /><span class="switch-slider"></span></label>
+               </div>`
+            : ""
+        }
+      `,
+      `
+        <button class="btn btn-ghost" id="btn-enode-copy" type="button" style="margin-right:auto">复制链接</button>
+        <button class="btn btn-ghost" data-close-modal type="button">取消</button>
+        <button class="btn btn-primary" id="btn-enode-save" type="button">保存修改</button>
+      `
+    );
+
+    $("#btn-enode-copy")?.addEventListener("click", async () => {
+      const uri = ($("#enode-uri")?.value || node.uri || "").trim();
+      if (!uri) return;
+      try {
+        await P.copyText(uri);
+        S.toast("已复制节点链接");
+      } catch {
+        S.toast("复制失败", "warn");
+      }
+    });
+
+    $("#btn-enode-save")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const name = ($("#enode-name")?.value || "").trim();
+      const region = ($("#enode-region")?.value || "").trim();
+      const uri = ($("#enode-uri")?.value || "").trim();
+      const detachFromSub = Boolean($("#enode-detach")?.checked);
+      if (!uri) {
+        S.toast("节点链接不能为空", "warn");
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const res = await S.request("/api/v1/nodes/update", {
+          method: "POST",
+          body: JSON.stringify({ id: node.id, name, region, uri, detachFromSub })
+        });
+        S.data.state = res.state;
+        S.markDirty();
+        closeModal();
+        S.toast("节点已更新（点击保存并应用生效）");
+        renderCurrentPage();
+      } catch (err) {
+        S.toast(err.message, "err");
+        btn.disabled = false;
       }
     });
   }
@@ -4008,10 +4003,12 @@
       try {
         await S.refreshRuntimeOnly();
         renderRailAndOverlays();
-        if (S.data.tab === "traffic" && !$("#active-modal")) {
+        if (S.data.tab === "traffic" && !$("#active-modal") && document.activeElement?.id !== "tf-domain-search") {
           const win = S.data.trafficWindow || "30m";
           S.data.traffic = await S.request(`/api/v1/traffic?window=${encodeURIComponent(win)}`);
-          renderTraffic($("#page-root"));
+          if (S.data.tab === "traffic" && !$("#active-modal") && document.activeElement?.id !== "tf-domain-search") {
+            renderTraffic($("#page-root"));
+          }
         }
       } catch {
         // silent background poll

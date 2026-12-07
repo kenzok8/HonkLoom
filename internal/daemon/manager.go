@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	PanelVersion      = "v0.2.0"
+	PanelVersion      = "v0.3.0"
 	DefaultUpdateRepo = "kenzok8/HonkLoom"
 )
 
@@ -73,6 +73,7 @@ type Manager struct {
 	clashSecret  string
 	nativeListen string
 	nativeSecret string
+	nodeMeta     map[string]NodeDisplayMeta
 	traffic      *TrafficRing
 
 	// 60s dead-man's switch rollback guard
@@ -184,10 +185,12 @@ func NewManager(coreBin, configPath string, forceMock bool) *Manager {
 		mockMode:     isMock,
 		mode:         "rule",
 		nativeListen: "127.0.0.1:9527",
+		nodeMeta:     map[string]NodeDisplayMeta{},
 		logs:         make([]LogEntry, 0, 200),
 		coreLog:      make(chan LogEntry, 256),
 		traffic:      newTrafficRing(isMock),
 	}
+	m.StartTrafficCollector()
 	go func() {
 		for e := range m.coreLog {
 			m.AppendLog(e.Level, e.Source, e.Message)
@@ -285,6 +288,18 @@ func (m *Manager) SetNativeEndpoint(listen, secret string) {
 		m.nativeListen = "127.0.0.1:9527"
 	}
 	m.nativeSecret = strings.TrimSpace(secret)
+}
+
+func (m *Manager) ClashEndpoint() (string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.clashListen, m.clashSecret
+}
+
+func (m *Manager) NativeEndpoint() (string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nativeListen, m.nativeSecret
 }
 
 // SetAssetDir points honk-core at geoip.dat / geosite.dat.

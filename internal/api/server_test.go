@@ -164,4 +164,19 @@ func TestAPIApplyPreservesStoppedStateAndSubUpdate(t *testing.T) {
 	if first["name"] != "机场新名" || first["userAgent"] != "honk/0.1.0-beta.7" {
 		t.Fatalf("subscription not updated: %+v", first)
 	}
+
+	// Edit seeded node name, region, and URI (detaching from subscription).
+	nodeUpd := `{"id":"n-hk1","name":"香港专线自改","region":"家宽","uri":"vless://11111111-1111-1111-1111-111111111111@hk-new.example.invalid:8443?security=tls#HK-New","detachFromSub":true}`
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/nodes/update", bytes.NewBufferString(nodeUpd))
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected 200 on nodes/update, got %d: %s", rec3.Code, rec3.Body.String())
+	}
+	var nodeResp map[string]any
+	_ = json.Unmarshal(rec3.Body.Bytes(), &nodeResp)
+	nd := nodeResp["node"].(map[string]any)
+	if nd["name"] != "香港专线自改" || nd["region"] != "家宽" || nd["address"] != "hk-new.example.invalid" || int(nd["port"].(float64)) != 8443 || nd["subId"] != nil {
+		t.Fatalf("unexpected updated node: %+v", nd)
+	}
 }

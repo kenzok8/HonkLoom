@@ -78,6 +78,28 @@ func EnabledNodesForEngine(st model.AppState, engine string) []model.Node {
 	return out
 }
 
+// BuildEmittedTagMap returns node.ID -> emitted node tag matching renderHonk/renderDAE.
+func BuildEmittedTagMap(st model.AppState, engine string) map[string]string {
+	activeNodes := EnabledNodesForEngine(st, engine)
+	res := make(map[string]string, len(activeNodes))
+	usedTags := map[string]bool{}
+	for i, n := range activeNodes {
+		base := safeIdent(n.Tag)
+		if base == "" || base == "proxy" {
+			base = fmt.Sprintf("n_%d", i+1)
+		}
+		tag := base
+		for suffix := 2; usedTags[tag]; suffix++ {
+			tag = fmt.Sprintf("%s_%d", base, suffix)
+		}
+		usedTags[tag] = true
+		if n.ID != "" {
+			res[n.ID] = tag
+		}
+	}
+	return res
+}
+
 // MatchNodes evaluates a Group's filter against active nodes so the UI can show
 // exact live matched counts and candidate lists.
 func MatchNodes(g model.Group, active []model.Node) []model.Node {

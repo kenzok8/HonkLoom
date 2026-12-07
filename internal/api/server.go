@@ -56,7 +56,24 @@ func NewServer(statePath, coreBin string, panelPort int, mockMode bool, mgr *dae
 	s.mgr.ConfigureEngine(s.state.Global.Engine)
 	s.mgr.SetClashEndpoint(s.state.Global.ClashAPIListen, s.state.Global.ClashAPISecret)
 	s.mgr.SetNativeEndpoint(s.state.Global.NativeAPIListen, s.state.Global.ClashAPISecret)
+	s.syncNodeMetaLocked()
 	return s, nil
+}
+
+func (s *Server) syncNodeMetaLocked() {
+	eng := s.mgr.Engine()
+	tagMap := compiler.BuildEmittedTagMap(s.state, eng)
+	meta := make(map[string]daemon.NodeDisplayMeta, len(s.state.Nodes)*2)
+	for _, n := range s.state.Nodes {
+		dm := daemon.NodeDisplayMeta{Name: n.Name, Region: n.Region}
+		if t := tagMap[n.ID]; t != "" {
+			meta[t] = dm
+		}
+		if n.Tag != "" {
+			meta[n.Tag] = dm
+		}
+	}
+	s.mgr.SetNodeMeta(meta)
 }
 
 func (s *Server) renderForCurrentEngine(st model.AppState) compiler.RenderOutput {
@@ -177,6 +194,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/subs/update", s.requireAuth(s.handleSubUpdate))
 	mux.HandleFunc("/api/v1/subs/refresh", s.requireAuth(s.handleSubRefresh))
 	mux.HandleFunc("/api/v1/nodes/region", s.requireAuth(s.handleUpdateNodeRegion))
+	mux.HandleFunc("/api/v1/nodes/update", s.requireAuth(s.handleUpdateNode))
 	mux.HandleFunc("/api/v1/probe/nodes", s.requireAuth(s.handleProbeNodes))
 	mux.HandleFunc("/api/v1/probe/connectivity", s.requireAuth(s.handleProbeConnectivity))
 	mux.HandleFunc("/api/v1/doctor", s.requireAuth(s.handleDoctor))
@@ -403,6 +421,7 @@ func (s *Server) handleSaveState(w http.ResponseWriter, r *http.Request) {
 	s.mgr.ConfigureEngine(s.state.Global.Engine)
 	s.mgr.SetClashEndpoint(s.state.Global.ClashAPIListen, s.state.Global.ClashAPISecret)
 	s.mgr.SetNativeEndpoint(s.state.Global.NativeAPIListen, s.state.Global.ClashAPISecret)
+	s.syncNodeMetaLocked()
 	eng := s.mgr.Engine()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
@@ -769,16 +788,27 @@ func (s *Server) handleSubRefresh(w http.ResponseWriter, r *http.Request) {
 	existingKeys := map[string]bool{}
 	customByKey := map[string]string{}
 	customByID := map[string]string{}
+	customNameByKey := map[string]string{}
+	customNameByID := map[string]string{}
 	for _, n := range s.state.Nodes {
 		if n.SubID != target.ID {
 			kept = append(kept, n)
 			if k := model.CanonicalNodeKey(n.URI); k != "" {
 				existingKeys[k] = true
 			}
-		} else if n.RegionCustom && strings.TrimSpace(n.Region) != "" {
-			customByID[n.ID] = n.Region
-			if k := model.CanonicalNodeKey(n.URI); k != "" {
-				customByKey[k] = n.Region
+		} else {
+			k := model.CanonicalNodeKey(n.URI)
+			if n.RegionCustom && strings.TrimSpace(n.Region) != "" {
+				customByID[n.ID] = n.Region
+				if k != "" {
+					customByKey[k] = n.Region
+				}
+			}
+			if n.NameCustom && strings.TrimSpace(n.Name) != "" {
+				customNameByID[n.ID] = n.Name
+				if k != "" {
+					customNameByKey[k] = n.Name
+				}
 			}
 		}
 	}
@@ -797,6 +827,13 @@ func (s *Server) handleSubRefresh(w http.ResponseWriter, r *http.Request) {
 		} else if rgn, ok := customByKey[k]; ok {
 			n.Region = rgn
 			n.RegionCustom = true
+		}
+		if nm, ok := customNameByID[n.ID]; ok {
+			n.Name = nm
+			n.NameCustom = true
+		} else if nm, ok := customNameByKey[k]; ok {
+			n.Name = nm
+			n.NameCustom = true
 		}
 		freshNodes = append(freshNodes, n)
 	}
@@ -887,32 +924,130 @@ func (s *Server) handleUpdateNodeRegion(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": updated, "state": stCopy})
 }
 
+func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		ID            string `json:"id"`
+		Name          string `json:"name"`
+		Region        string `json:"region"`
+		URI           string `json:"uri"`
+		DetachFromSub bool   `json:"detachFromSub"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	rawURI := strings.TrimSpace(req.URI)
+	if rawURI == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "节点链接不能为空"})
+		return
+	}
+	parsed, reason := subparser.ParseNodeURI(rawURI, "", "", 0)
+	if reason == "unsupported" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "不支持的节点协议"})
+		return
+	}
+	if reason != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "节点链接格式无效，请检查协议、地址和端口"})
+		return
+	}
+
+	s.mu.Lock()
+	var updated *model.Node
+	for i := range s.state.Nodes {
+		if s.state.Nodes[i].ID == req.ID {
+			cur := &s.state.Nodes[i]
+			uriChanged := strings.TrimSpace(cur.URI) != rawURI
+			newName := strings.TrimSpace(req.Name)
+			if newName == "" {
+				newName = parsed.Name
+			}
+			if newName != cur.Name {
+				cur.Name = newName
+				cur.NameCustom = true
+			}
+			if reg := normalizeCustomRegion(req.Region); reg != "" {
+				if reg != cur.Region {
+					cur.Region = reg
+					cur.RegionCustom = true
+				}
+			} else if !cur.RegionCustom {
+				cur.Region = subparser.DetectRegion(cur.Name)
+			}
+			if uriChanged {
+				cur.URI = rawURI
+				cur.Protocol = parsed.Protocol
+				cur.Address = parsed.Address
+				cur.Port = parsed.Port
+				cur.LatencyMs = -1
+				cur.Alive = false
+				cur.ProbeMode = ""
+				if req.DetachFromSub {
+					cur.SubID = ""
+					cur.SubTag = ""
+				}
+			}
+			cp := *cur
+			updated = &cp
+			break
+		}
+	}
+	if updated == nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "节点不存在"})
+		return
+	}
+	s.bumpRevisionLocked()
+	if err := s.persistLocked(); err != nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	stCopy := s.sanitizedStateLocked()
+	s.mu.Unlock()
+	s.mgr.AppendLog("info", "node", fmt.Sprintf("已修改节点 [%s] (%s:%d)", updated.Name, updated.Address, updated.Port))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node": updated, "state": stCopy})
+}
+
 func (s *Server) handleProbeNodes(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
+	stCopyForMap := s.state
 	nodes := make([]model.Node, len(s.state.Nodes))
 	copy(nodes, s.state.Nodes)
 	s.mu.RUnlock()
 
 	var probed []model.Node
+	probeMode := "tcp"
 	if s.mockMode {
 		now := time.Now().UTC().Format(time.RFC3339)
 		probed = nodes
+		probeMode = "proxy"
 		for i := range probed {
-			if probed[i].Protocol == "hysteria2" || probed[i].Protocol == "tuic" {
-				probed[i].UDPOnly = true
-				probed[i].Alive = false
-				probed[i].LatencyMs = 0
-			} else {
-				base := 30 + (i*23)%140
-				probed[i].Alive = true
-				probed[i].LatencyMs = base
-			}
+			base := 38 + (i*27)%155
+			probed[i].Alive = true
+			probed[i].UDPOnly = false
+			probed[i].LatencyMs = base
+			probed[i].ProbeMode = "proxy"
 			probed[i].CheckedAt = now
 		}
 	} else {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 		defer cancel()
-		probed = prober.ProbeNodes(ctx, nodes, 12)
+		eng := s.mgr.Engine()
+		clashListen, clashSecret := s.mgr.ClashEndpoint()
+		nativeListen, nativeSecret := s.mgr.NativeEndpoint()
+		probed, probeMode = prober.ProbeNodesViaCore(ctx, nodes, prober.CoreProbeOptions{
+			Engine:       eng,
+			CoreRunning:  s.mgr.Status().Running,
+			ClashListen:  clashListen,
+			ClashSecret:  clashSecret,
+			NativeListen: nativeListen,
+			NativeSecret: nativeSecret,
+			TagByID:      compiler.BuildEmittedTagMap(stCopyForMap, eng),
+		}, 8)
 	}
 
 	s.mu.Lock()
@@ -921,8 +1056,12 @@ func (s *Server) handleProbeNodes(w http.ResponseWriter, r *http.Request) {
 	_ = s.persistLocked()
 	stCopy := s.sanitizedStateLocked()
 	s.mu.Unlock()
-	s.mgr.AppendLog("info", "prober", fmt.Sprintf("全节点并发测速完成，共探测 %d 个节点", len(probed)))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stCopy})
+	modeHint := "真代理端到端测速"
+	if probeMode == "tcp" {
+		modeHint = "TCP 握手测速（核心未运行）"
+	}
+	s.mgr.AppendLog("info", "prober", fmt.Sprintf("%s完成，共探测 %d 个节点", modeHint, len(probed)))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "probeMode": probeMode, "state": stCopy})
 }
 
 func (s *Server) handleProbeConnectivity(w http.ResponseWriter, r *http.Request) {
