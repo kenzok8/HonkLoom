@@ -3,6 +3,7 @@
   const P = window.HonkPresets;
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const coreLabel = (rt = S.data.runtime) => (rt?.engine === "dae" ? "DAE" : "Honk");
 
   let pollTimer = null;
 
@@ -161,11 +162,11 @@
 
   function collapseBtnHTML(key) {
     const collapsed = S.isCollapsed(key);
+    const label = collapsed ? "展开" : "收起";
     return `
-      <button class="collapse-btn ${collapsed ? "is-collapsed" : ""}" data-collapse-key="${key}" type="button" aria-expanded="${collapsed ? "false" : "true"}">
-        <span>${collapsed ? "展开" : "收起"}</span>
-        <svg class="collapse-chevron" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M4.2 6.2L8 10L11.8 6.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <button class="collapse-btn ${collapsed ? "is-collapsed" : ""}" data-collapse-key="${key}" type="button" aria-expanded="${collapsed ? "false" : "true"}" aria-label="${label}" title="${label}">
+        <svg class="collapse-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4.2 6.2L8 10L11.8 6.2" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
       </button>`;
   }
@@ -273,28 +274,30 @@
         })()
       : `<div class="collapsed-summary static"><span class="collapsed-summary-meta">当前策略组暂无可用节点</span></div>`;
 
+    const cName = coreLabel(rt);
+    const coreFallbackVer = rt.engine === "dae" ? "dae" : "honk-core";
     root.innerHTML = `
       <div class="page-head">
         <div>
           <h1 class="page-title">总览</h1>
           <p class="page-sub">透明代理状态与出口路由控制</p>
         </div>
-        <div class="version-pill mono">
+        <button class="version-pill mono" id="btn-engine-pill" type="button" title="点击前往设置切换内核" style="cursor:pointer">
           <span class="status-dot ${rt.running ? "ok" : "err"}"></span>
-          <span>${P.escapeHTML(rt.coreVersion || "honk-core")}</span>
-        </div>
+          <span>${P.escapeHTML(rt.coreVersion || coreFallbackVer)}</span>
+        </button>
       </div>
 
       <!-- Hero Control Surface -->
       <section class="sheet">
         <div class="hero-row">
           <div class="hero-left">
-            <button class="power-switch ${rt.running ? "on" : ""}" id="btn-power-toggle" role="switch" aria-checked="${rt.running ? "true" : "false"}" aria-label="启停 Honk 服务" type="button">
+            <button class="power-switch ${rt.running ? "on" : ""}" id="btn-power-toggle" role="switch" aria-checked="${rt.running ? "true" : "false"}" aria-label="启停 ${cName} 服务" type="button">
               <span class="power-knob"></span>
             </button>
             <div>
               <div class="hero-title-line">
-                <span class="hero-title">${rt.running ? "Honk 加速已开启" : "Honk 加速已暂停"}</span>
+                <span class="hero-title">${rt.running ? `${cName} 加速已开启` : `${cName} 加速已暂停`}</span>
                 <span class="status-dot ${rt.running ? "ok" : ""}"></span>
               </div>
               <div class="hero-meta mono">
@@ -343,9 +346,14 @@
 
     bindRoutingFlowInteractions(root);
 
+    $("#btn-engine-pill")?.addEventListener("click", () => {
+      S.data.settingsSubTab = "advanced";
+      setTab("settings");
+    });
+
     $("#btn-power-toggle")?.addEventListener("click", async () => {
       const action = rt.running ? "stop" : "start";
-      await runRuntimeAction(action, rt.running ? "Honk 已暂停" : "Honk 已开启");
+      await runRuntimeAction(action, rt.running ? `${cName} 已暂停` : `${cName} 已开启`);
     });
 
     $$("[data-mode]", root).forEach((btn) => {
@@ -693,7 +701,7 @@
       container.innerHTML = `
         <section class="sheet empty-state">
           <h3>还没有添加机场订阅或自有节点</h3>
-          <p>支持 Clash YAML、Surge INI、Sing-box JSON、Base64 与分享链接。系统会自动过滤到期信息节点，并跳过 Honk 不支持的 SSR / Snell。</p>
+          <p>支持 Clash YAML、Surge INI、Sing-box JSON、Base64 与分享链接。系统会自动过滤到期信息节点，并跳过${S.data.runtime?.engine === "dae" ? "不支持的 Snell" : " Honk 不支持的 SSR / Snell"}。</p>
           <div style="display:flex;gap:10px;margin-top:4px">
             <button class="btn btn-secondary" id="btn-empty-import-nodes" type="button">+ 导入自有节点</button>
             <button class="btn btn-primary" id="btn-empty-import-sub" type="button">+ 添加机场订阅</button>
@@ -728,10 +736,11 @@
                     <span class="tag num">${sub.nodeCount || 0} 个节点</span>
                     <span class="tag" style="background:var(--ok-soft);color:var(--ok)">已启用</span>
                   </div>
-                  <div class="row-sub mono">${P.escapeHTML(host)}</div>
+                  <div class="row-sub mono">${P.escapeHTML(host)}${sub.userAgent ? ` · ${P.escapeHTML(sub.userAgent)}` : ""}</div>
                 </div>
               </div>
               <div class="row-right">
+                <button class="btn btn-secondary btn-sm" data-sub-edit="${P.escapeHTML(sub.id)}" type="button">编辑</button>
                 <button class="btn btn-secondary btn-sm" data-sub-copy="${P.escapeHTML(sub.url)}" type="button">复制链接</button>
                 <button class="btn btn-secondary btn-sm" data-sub-refresh="${P.escapeHTML(sub.id)}" type="button">更新</button>
                 <button class="btn btn-danger-text btn-sm" data-sub-del="${P.escapeHTML(sub.id)}" type="button">删除</button>
@@ -982,6 +991,10 @@
 
     $$("[data-edit-region]", container).forEach((b) => {
       b.addEventListener("click", () => openNodeRegionModal(b.dataset.editRegion));
+    });
+
+    $$("[data-sub-edit]", container).forEach((b) => {
+      b.addEventListener("click", () => openEditSubModal(b.dataset.subEdit));
     });
 
     $$("[data-sub-copy]", container).forEach((b) => {
@@ -1289,7 +1302,7 @@
               </label>
 
               <label class="field">
-                <span>调度策略（Honk 原生）</span>
+                <span>调度策略（${coreLabel()} 适配）</span>
                 <select id="sh-policy">
                   ${P.policies.map((p) => `<option value="${p.value}" ${draft.policy === p.value ? "selected" : ""}>${P.escapeHTML(p.label)}</option>`).join("")}
                 </select>
@@ -1761,7 +1774,7 @@
           </div>
         </div>
         <div class="flow-canvas">
-          <svg class="flow-svg" id="routing-flow-svg" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Honk 分流节点流向图">
+          <svg class="flow-svg" id="routing-flow-svg" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="${coreLabel()} 分流节点流向图">
             <defs>
               <filter id="flow-glow" x="-80%" y="-80%" width="260%" height="260%">
                 <feGaussianBlur stdDeviation="2.2" result="blur" />
@@ -2697,7 +2710,7 @@
 
     const body = $("#set-sub-body", root);
     if (subTab === "doctor") renderSettingsDoctor(body);
-    else if (subTab === "updates") await renderSettingsUpdates(body);
+    else if (subTab === "updates") renderSettingsUpdates(body);
     else if (subTab === "advanced") renderSettingsAdvanced(body);
     else await renderSettingsHistory(body);
   }
@@ -2747,12 +2760,12 @@
         <div class="doctor-grid">${tiles}</div>
 
         <div class="doctor-foot">
-          <span>检查 Honk 系统组件并校验配置，不改写文件。</span>
+          <span>检查 ${rt.engine === "dae" ? "DAE" : "Honk"} 系统组件并校验配置，不改写文件。</span>
         </div>
       </section>
     `;
 
-    $("#btn-set-restart", container)?.addEventListener("click", () => runRuntimeAction("restart", "Honk 核心已重启"));
+    $("#btn-set-restart", container)?.addEventListener("click", () => runRuntimeAction("restart", `${rt.engine === "dae" ? "DAE" : "Honk"} 核心已重启`));
     $("#btn-doc-validate", container)?.addEventListener("click", runConfigValidate);
     $("#btn-rerun-doctor", container)?.addEventListener("click", async () => {
       try {
@@ -2775,28 +2788,126 @@
     });
   }
 
-  async function renderSettingsUpdates(container) {
-    if (!S.data.geo) {
-      try {
-        S.data.geo = await S.request("/api/v1/geodata/status");
-      } catch {
-        // non-fatal
+  let updatesFetching = false;
+
+  function renderSettingsUpdates(container) {
+    if (!container || !container.isConnected) return;
+    if ((!S.data.geo || !S.data.updates) && !updatesFetching) {
+      updatesFetching = true;
+      const tasks = [];
+      if (!S.data.geo) {
+        tasks.push(
+          S.request("/api/v1/geodata/status")
+            .then((g) => {
+              S.data.geo = g;
+            })
+            .catch(() => {})
+        );
       }
-    }
-    if (!S.data.updates) {
-      try {
-        S.data.updates = await S.request("/api/v1/updates/check");
-      } catch {
-        // non-fatal
+      if (!S.data.updates) {
+        tasks.push(
+          S.request("/api/v1/updates/check")
+            .then((u) => {
+              S.data.updates = u;
+            })
+            .catch(() => {})
+        );
       }
+      Promise.all(tasks).finally(() => {
+        updatesFetching = false;
+        if (S.data.tab === "settings" && S.data.settingsSubTab === "updates") {
+          const liveBody = $("#set-sub-body");
+          if (liveBody && liveBody.isConnected) renderSettingsUpdates(liveBody);
+        }
+      });
     }
 
     const geoCfg = S.data.state.geoData || (S.data.state.geoData = { preset: "loyalsoldier", autoUpdate: true, autoUpdateHours: 168 });
     const geo = S.data.geo || { dir: "/usr/share/v2ray", geoip: { name: "geoip.dat" }, geosite: { name: "geosite.dat" } };
+    const rt = S.data.runtime || {};
+    const avail = Array.isArray(rt.availableEngines) && rt.availableEngines.length ? rt.availableEngines : [rt.engine || "honk"];
+    const fallbackCores = avail.map((eng) =>
+      eng === "dae"
+        ? {
+            id: "dae",
+            name: "dae",
+            installed: rt.engine === "dae" ? rt.coreVersion || "dae" : "已安装",
+            latest: updatesFetching ? "检测中…" : "-",
+            hasUpdate: false,
+            active: rt.engine === "dae",
+            canUpgrade: false,
+            channelNote: "openwrt-daede · 支持 Linux 5.17+ / 6.6 / 6.12"
+          }
+        : {
+            id: "honk",
+            name: "honk-core",
+            installed: rt.engine !== "dae" ? rt.coreVersion || "honk-core" : "已安装",
+            latest: updatesFetching ? "检测中…" : "-",
+            hasUpdate: false,
+            active: rt.engine !== "dae",
+            canUpgrade: false,
+            channelNote: "Linux 6.12+ 官方通道（6.6 兼容核由发行版包提供）"
+          }
+    );
     const upd = S.data.updates || {
-      checkedAt: "-",
-      panel: { name: "HonkLoom", installed: S.data.runtime?.panelVersion || "v0.1.0", latest: S.data.runtime?.panelVersion || "v0.1.0", hasUpdate: false, releaseUrl: "https://github.com/kenzok8/HonkLoom/releases", channelNote: "支持在线检测与 SHA-256 校验升级" },
-      core: { name: "honk-core", installed: S.data.runtime?.coreVersion || "honk-core", latest: S.data.runtime?.coreVersion || "honk-core", hasUpdate: false, releaseUrl: "https://github.com/daeuniverse/honk/releases", channelNote: "Linux 6.12+ 官方通道（6.6 兼容核由发行版包提供）" }
+      checkedAt: updatesFetching ? "检测中…" : "-",
+      panel: {
+        id: "panel",
+        name: "HonkLoom",
+        installed: rt.panelVersion || "v0.2.0",
+        latest: updatesFetching ? "检测中…" : rt.panelVersion || "v0.2.0",
+        hasUpdate: false,
+        canUpgrade: true,
+        channelNote: "支持在线检测与一键在线升级"
+      },
+      cores: fallbackCores
+    };
+    const coreCards = Array.isArray(upd.cores) && upd.cores.length ? upd.cores : upd.core ? [upd.core] : fallbackCores;
+
+    const platformNoteMap = {
+      "openwrt-apk": "OpenWrt 25.12 · R2 软件源",
+      "openwrt-opkg": "OpenWrt 24.10 · R2 软件源",
+      debian: "Debian / Ubuntu · SHA-256 校验升级",
+      linux: "Linux · SHA-256 校验升级",
+      mock: "本地预览模式"
+    };
+    const updateSubtitle = [
+      platformNoteMap[upd.platform] || "在线检测与升级",
+      upd.checkedAt && upd.checkedAt !== "-" ? `上次检测 ${upd.checkedAt}` : ""
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    const renderCompRow = (c, title, desc) => {
+      const hasUpd = Boolean(c.hasUpdate);
+      const verText = hasUpd && c.latest && c.latest !== c.installed
+        ? `${c.installed || "-"} → ${c.latest}`
+        : c.installed || "-";
+      const badgeHTML = hasUpd
+        ? `<span class="tag tag-accent">可升级</span>`
+        : `<span class="tag" style="background:var(--ok-soft);color:var(--ok)">已是最新</span>`;
+      const activeBadge = c.active
+        ? `<span class="tag" style="background:var(--accent-soft);color:var(--accent)">当前使用</span>`
+        : "";
+      const actionHTML = c.canUpgrade
+        ? `<button class="btn ${hasUpd ? "btn-primary" : "btn-secondary"} btn-sm" data-upgrade-target="${P.escapeHTML(c.id)}" type="button">${hasUpd ? "立即升级" : "在线升级"}</button>`
+        : `<span class="small muted">系统包管理升级</span>`;
+      return `
+      <div class="list-row">
+        <div class="row-main">
+          <div class="row-title">
+            <span class="status-dot ${hasUpd ? "warn" : "ok"}"></span>
+            <span>${P.escapeHTML(title)}</span>
+            ${activeBadge}
+            ${badgeHTML}
+          </div>
+          <div class="row-sub">${P.escapeHTML(desc)}</div>
+        </div>
+        <div class="row-right" style="gap:12px">
+          <span class="small mono num" style="color:${hasUpd ? "var(--ink)" : "var(--ink-2)"};white-space:nowrap">${P.escapeHTML(verText)}</span>
+          ${actionHTML}
+        </div>
+      </div>`;
     };
 
     const renderGeoRow = (file, target, desc) => `
@@ -2816,53 +2927,28 @@
       </div>`;
 
     container.innerHTML = `
-      <div class="update-grid">
-        <section class="sheet update-card">
-          <div class="sheet-head" style="margin-bottom:0">
-            <div>
-              <div class="section-label" style="color:var(--ink);font-size:14px">HonkLoom 面板</div>
-              <div class="small muted">${P.escapeHTML(upd.panel.channelNote || "")}</div>
-            </div>
-            <span class="tag ${upd.panel.hasUpdate ? "tag-accent" : ""}" style="${upd.panel.hasUpdate ? "" : "background:var(--ok-soft);color:var(--ok)"}">
-              ${upd.panel.hasUpdate ? "发现新版本" : "已是最新"}
-            </span>
+      <section class="sheet">
+        <div class="sheet-head">
+          <div>
+            <div class="section-label" style="color:var(--ink);font-size:14px">软件与内核更新</div>
+            <div class="small muted" style="margin-top:2px">${P.escapeHTML(updateSubtitle)}</div>
           </div>
-          <div class="update-meta-line mono num">
-            <span>当前版本：${P.escapeHTML(upd.panel.installed)}</span>
-            <span class="muted">最新：${P.escapeHTML(upd.panel.latest)}</span>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <span class="small muted num">上次检测：${P.escapeHTML(upd.checkedAt || "-")}</span>
-            <div style="display:flex;gap:8px">
-              <a class="btn btn-ghost btn-sm" href="${P.escapeHTML(upd.panel.releaseUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">Releases</a>
-              <button class="btn btn-secondary btn-sm" id="btn-check-updates" type="button">检测更新</button>
-            </div>
-          </div>
-        </section>
+          <button class="btn btn-secondary btn-sm" data-check-updates type="button">检测更新</button>
+        </div>
 
-        <section class="sheet update-card">
-          <div class="sheet-head" style="margin-bottom:0">
-            <div>
-              <div class="section-label" style="color:var(--ink);font-size:14px">honk-core 内核</div>
-              <div class="small muted">${P.escapeHTML(upd.core.channelNote || "")}</div>
-            </div>
-            <span class="tag ${upd.core.hasUpdate ? "tag-accent" : ""}" style="${upd.core.hasUpdate ? "" : "background:var(--ok-soft);color:var(--ok)"}">
-              ${upd.core.hasUpdate ? "可升级" : "已对齐"}
-            </span>
-          </div>
-          <div class="update-meta-line mono num">
-            <span>当前核心：${P.escapeHTML(upd.core.installed)}</span>
-            <span class="muted">上游：${P.escapeHTML(upd.core.latest)}</span>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <span class="small muted">通过发行版包或二进制替换升级</span>
-            <div style="display:flex;gap:8px">
-              <a class="btn btn-ghost btn-sm" href="${P.escapeHTML(upd.core.releaseUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">上游发布页</a>
-              <button class="btn btn-secondary btn-sm" id="btn-check-core" type="button">检查内核</button>
-            </div>
-          </div>
-        </section>
-      </div>
+        <div class="sheet-flush" style="box-shadow:none;border:1px solid var(--divider)">
+          ${renderCompRow(upd.panel, "HonkLoom 面板", "控制面板主程序")}
+          ${coreCards
+            .map((c) =>
+              renderCompRow(
+                c,
+                `${c.name || c.id} 内核`,
+                c.id === "dae" ? "openwrt-daede · Linux 5.17+ / 6.6 / 6.12" : "openwrt-honk · Linux 6.12+ / 6.6 兼容"
+              )
+            )
+            .join("")}
+        </div>
+      </section>
 
       <section class="sheet">
         <div class="sheet-head">
@@ -2918,18 +3004,71 @@
     `;
 
     const doCheckUpdates = async (btn) => {
-      if (btn) btn.disabled = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "检测中…";
+      }
       try {
-        S.data.updates = await S.request("/api/v1/updates/check");
+        S.data.updates = await S.request("/api/v1/updates/check?refresh=1");
         S.toast("版本检测已完成");
-        await renderSettingsUpdates(container);
+        renderSettingsUpdates(container);
       } catch (e) {
         S.toast(e.message, "err");
-        if (btn) btn.disabled = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "检测更新";
+        }
       }
     };
-    $("#btn-check-updates", container)?.addEventListener("click", (e) => doCheckUpdates(e.currentTarget));
-    $("#btn-check-core", container)?.addEventListener("click", (e) => doCheckUpdates(e.currentTarget));
+    $$("[data-check-updates]", container).forEach((b) => {
+      b.addEventListener("click", (e) => doCheckUpdates(e.currentTarget));
+    });
+
+    const waitPanelReconnect = () => {
+      let tries = 0;
+      const timer = setInterval(async () => {
+        tries++;
+        if (tries > 25) {
+          clearInterval(timer);
+          return;
+        }
+        try {
+          const r = await fetch("/api/v1/auth/status", { cache: "no-store" });
+          if (r.ok) {
+            clearInterval(timer);
+            location.reload();
+          }
+        } catch {
+          // still restarting
+        }
+      }, 1500);
+    };
+
+    $$("[data-upgrade-target]", container).forEach((b) => {
+      b.addEventListener("click", async () => {
+        const target = b.dataset.upgradeTarget;
+        b.disabled = true;
+        const oldText = b.textContent;
+        b.textContent = "升级中…";
+        try {
+          const res = await S.request("/api/v1/updates/upgrade", {
+            method: "POST",
+            body: JSON.stringify({ target })
+          });
+          S.toast(res.message || "升级请求已执行");
+          if (res.restarting) {
+            setTimeout(waitPanelReconnect, 2500);
+            return;
+          }
+          S.data.updates = await S.request("/api/v1/updates/check");
+          renderSettingsUpdates(container);
+        } catch (e) {
+          S.toast(e.message, "err");
+          b.disabled = false;
+          b.textContent = oldText;
+        }
+      });
+    });
 
     $$("[data-geo-upd]", container).forEach((b) => {
       b.addEventListener("click", async () => {
@@ -2946,7 +3085,7 @@
           S.data.geo = res.geo;
           S.data.state = res.state;
           S.toast(target === "all" ? "GeoIP / GeoSite 已全部更新" : `${target}.dat 已更新`);
-          await renderSettingsUpdates(container);
+          renderSettingsUpdates(container);
         } catch (e) {
           S.toast(e.message, "err");
           b.disabled = false;
@@ -3042,13 +3181,42 @@
           </div>
         `;
 
+    const rt = S.data.runtime || {};
+    const availEngines = new Set(Array.isArray(rt.availableEngines) ? rt.availableEngines : ["honk"]);
+    const engineChoice = g.engine || "auto";
+    const activeEngine = engineChoice === "auto" ? (rt.engine || "honk") : engineChoice;
+    const isDae = activeEngine === "dae";
+    const engineDefs = [
+      { id: "auto", title: "自动识别", sub: `优先识别运行中核心，当前生效：${(rt.engine || "honk").toUpperCase()}` },
+      { id: "honk", title: "Honk", sub: `${availEngines.has("honk") ? "已安装" : "未安装"} · Rust eBPF（6.12+ / 6.6 兼容）` },
+      { id: "dae", title: "DAE", sub: `${availEngines.has("dae") ? "已安装" : "未安装"} · openwrt-daede / 官方 eBPF（5.17+）` }
+    ];
+
     container.innerHTML = `
       <section class="sheet">
         <div class="sheet-head">
-          <span class="section-label">Honk 核心与网络接口</span>
+          <span class="section-label">代理内核与网络接口</span>
           <div style="display:flex;align-items:center;gap:10px">
             <button class="text-action" id="btn-refresh-nics" type="button">刷新网卡</button>
             <button class="text-action" id="btn-adv-preview" type="button">预览 config.dae</button>
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom:14px">
+          <span>代理内核（切换并保存后生效，自动停用另一内核防冲突）</span>
+          <div class="role-grid">
+            ${engineDefs
+              .map(
+                (ed) => `
+              <button class="role-card ${engineChoice === ed.id ? "active" : ""}" data-engine-choice="${ed.id}" type="button">
+                <span class="role-card-title">
+                  <span class="status-dot ${engineChoice === ed.id ? "ok" : ""}"></span>
+                  <span>${P.escapeHTML(ed.title)}</span>
+                </span>
+                <span class="role-card-sub">${P.escapeHTML(ed.sub)}</span>
+              </button>`
+              )
+              .join("")}
           </div>
         </div>
 
@@ -3096,26 +3264,36 @@
             <span>断网自动回滚倒计时（秒，0 为关闭）</span>
             <input type="number" min="0" max="180" id="g-rollback" value="${g.deadmanRollbackSeconds ?? 60}" />
           </label>
+          ${
+            isDae
+              ? ""
+              : `
           <label class="field">
             <span>Clash API 监听地址</span>
             <input type="text" id="g-clash-listen" value="${P.escapeHTML(g.clashApiListen || "127.0.0.1:9090")}" />
-          </label>
+          </label>`
+          }
           <label class="field">
-            <span>Clash API 密钥（独立写入 secrets.dae）</span>
+            <span>${isDae ? "原生 API 密钥（本机监听可留空）" : "Clash API 密钥（独立写入 secrets.dae）"}</span>
             <input type="password" id="g-clash-secret" autocomplete="new-password" value="${P.escapeHTML(g.clashApiSecret || "")}" placeholder="留空表示无密钥" />
           </label>
           <label class="field">
-            <span>Native API (Doona) 监听</span>
+            <span>${isDae ? "DAE 原生 API 监听（流量监控数据源）" : "Native API (Doona) 监听"}</span>
             <input type="text" id="g-native-listen" value="${P.escapeHTML(g.nativeApiListen || "127.0.0.1:9527")}" />
           </label>
         </form>
+        ${
+          isDae
+            ? ""
+            : `
         <div class="list-row" style="padding:14px 0 0;margin-top:14px;border-top:1px solid var(--divider);border-bottom:none">
           <div class="row-main">
             <div class="row-title">启用 NFQUEUE</div>
             <div class="row-sub">若精简内核缺少 nft_queue 模块，可关闭此项以顺利启动</div>
           </div>
           <label class="switch"><input type="checkbox" id="g-nfq" ${g.nfqueueEnable ? "checked" : ""} /><span class="switch-slider"></span></label>
-        </div>
+        </div>`
+        }
       </section>
 
       <section class="sheet">
@@ -3152,6 +3330,14 @@
       } catch (e) {
         S.toast(e.message, "err");
       }
+    });
+
+    $$("[data-engine-choice]", container).forEach((b) => {
+      b.addEventListener("click", () => {
+        S.data.state.global.engine = b.dataset.engineChoice;
+        S.markDirty();
+        renderSettingsAdvanced(container);
+      });
     });
 
     $$("[data-deploy-role]", container).forEach((b) => {
@@ -3303,7 +3489,7 @@
         try {
           const res = await S.request("/api/v1/snapshots/restore", { method: "POST", body: JSON.stringify({ id: b.dataset.snapRestore }) });
           S.data.runtime = res.runtime;
-          S.toast("已恢复配置快照并重启核心");
+          S.toast(res.restarted ? "已恢复配置快照并重启核心" : "已恢复配置快照（核心保持暂停状态）");
           renderCurrentPage();
         } catch (e) {
           S.toast(e.message, "err");
@@ -3348,7 +3534,7 @@
             <textarea id="imp-raw" style="min-height:150px" placeholder="vless://...&#10;hysteria2://...&#10;&#10;[Proxy]&#10;SG-Trojan = trojan, example.com, 443, password=xxx, sni=example.com"></textarea>
           </label>
         </div>
-        <div class="small muted">导入后将归类为「自有节点」；自动过滤到期/流量信息节点，自动跳过 Honk 不支持的 SSR 与 Snell。</div>
+        <div class="small muted">导入后将归类为「自有节点」；自动过滤到期/流量信息节点，自动跳过${S.data.runtime?.engine === "dae" ? "不支持的 Snell" : " Honk 不支持的 SSR 与 Snell"}。</div>
       `
         : `
         <div class="form-grid">
@@ -3402,6 +3588,81 @@
         btn.textContent = isNodes ? "解析并导入" : "抓取并添加";
       }
     });
+  }
+
+  function openEditSubModal(subId) {
+    const sub = (S.data.state.subscriptions || []).find((s) => s.id === subId);
+    if (!sub) return;
+    const curUA = sub.userAgent || "clash.meta";
+    const hasPresetUA = P.userAgents.some((u) => u.value === curUA);
+    const uaOpts = [
+      ...P.userAgents.map((u) => `<option value="${P.escapeHTML(u.value)}" ${curUA === u.value ? "selected" : ""}>${P.escapeHTML(u.label)}</option>`),
+      ...(hasPresetUA ? [] : [`<option value="${P.escapeHTML(curUA)}" selected>${P.escapeHTML(curUA)}（当前）</option>`])
+    ].join("");
+    openModal(
+      "编辑机场订阅",
+      `
+        <div class="form-grid">
+          <label class="field">
+            <span>订阅名称</span>
+            <input type="text" id="esub-name" value="${P.escapeHTML(sub.name || "")}" placeholder="如：主力机场" />
+          </label>
+          <label class="field">
+            <span>请求 User-Agent</span>
+            <select id="esub-ua">${uaOpts}</select>
+          </label>
+          <label class="field full">
+            <span>订阅链接 (URL)</span>
+            <input type="url" id="esub-url" value="${P.escapeHTML(sub.url || "")}" placeholder="https://..." />
+          </label>
+        </div>
+      `,
+      `
+        <button class="btn btn-ghost" data-close-modal type="button">取消</button>
+        <button class="btn btn-secondary" id="btn-esub-save" type="button">仅保存</button>
+        <button class="btn btn-primary" id="btn-esub-refresh" type="button">保存并更新</button>
+      `
+    );
+
+    const submitEdit = async (andRefresh, btn) => {
+      const name = ($("#esub-name")?.value || "").trim() || "airport";
+      const url = ($("#esub-url")?.value || "").trim();
+      const userAgent = $("#esub-ua")?.value || "clash.meta";
+      if (!url) {
+        S.toast("请填写订阅链接", "warn");
+        return;
+      }
+      btn.disabled = true;
+      const oldText = btn.textContent;
+      btn.textContent = andRefresh ? "更新中…" : "保存中…";
+      try {
+        const res = await S.request("/api/v1/subs/update", {
+          method: "POST",
+          body: JSON.stringify({ id: sub.id, name, url, userAgent })
+        });
+        S.data.state = res.state;
+        if (andRefresh) {
+          const ref = await S.request("/api/v1/subs/refresh", {
+            method: "POST",
+            body: JSON.stringify({ id: sub.id })
+          });
+          S.data.state = ref.state;
+          closeModal();
+          S.toast(`订阅已保存并更新（${ref.added || 0} 个节点）`);
+        } else {
+          closeModal();
+          S.toast("订阅设置已保存");
+        }
+        renderCurrentPage();
+      } catch (err) {
+        S.toast(err.message, "err");
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    };
+
+    $("#btn-esub-save")?.addEventListener("click", (e) => submitEdit(false, e.currentTarget));
+    $("#btn-esub-refresh")?.addEventListener("click", (e) => submitEdit(true, e.currentTarget));
   }
 
   async function runConfigValidate() {
@@ -3648,8 +3909,8 @@
     const btn = $("#btn-apply");
     if (btn) btn.disabled = true;
     try {
-      await S.saveAndApply();
-      S.toast("配置已校验写入并生效");
+      const res = await S.saveAndApply();
+      S.toast(res?.restarted === false ? "配置已校验写入（核心保持暂停状态）" : "配置已校验写入并生效");
       renderCurrentPage();
     } catch (e) {
       S.toast(e.message, "err");

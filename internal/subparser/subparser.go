@@ -218,7 +218,7 @@ func parseUserInfoHeader(hdr string, out *ParseResult) {
 
 // ParsePayload auto-detects Base64, Sing-box JSON, Clash YAML, Surge INI, or raw URI list.
 func ParsePayload(raw, subID, subTag string) ParseResult {
-	text := strings.TrimSpace(raw)
+	text := strings.TrimSpace(strings.TrimPrefix(raw, "\xef\xbb\xbf"))
 	if text == "" {
 		return ParseResult{}
 	}
@@ -531,29 +531,49 @@ func parseSingboxJSON(text, subID, subTag string) ParseResult {
 }
 
 // Lightweight zero-dependency Clash YAML proxies parser supporting both flow-style
-// `- {name: ..., type: ...}` and block-style `- name: ...` entries.
+// `- {name: ..., type: ...}` and block-style `- name: ...` entries with nested maps/lists.
 func parseClashYAML(text, subID, subTag string) ParseResult {
 	var res ParseResult
 	seen := map[string]bool{}
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	inProxies := false
+	proxiesIndent := 0
+	itemIndent := -1
+
+	type indentScope struct {
+		indent int
+		key    string
+	}
 	var current map[string]any
+	var scopes []indentScope
+	var activeListKey string
+	activeListIndent := -1
+
 	flush := func() {
 		if current == nil {
 			return
 		}
 		t := strings.ToLower(strings.TrimSpace(strVal(current, "type")))
+		if t == "shadowsocks" {
+			t = "ss"
+		}
 		if !SupportedProtocols[t] {
 			if t != "" {
 				res.SkippedUnsupported++
 			}
 			current = nil
+			scopes = nil
+			activeListKey = ""
+			activeListIndent = -1
 			return
 		}
 		name := strVal(current, "name")
 		if IsInfoNode(name) {
 			res.SkippedInfo++
 			current = nil
+			scopes = nil
+			activeListKey = ""
+			activeListIndent = -1
 			return
 		}
 		host := strVal(current, "server")
@@ -570,6 +590,41 @@ func parseClashYAML(text, subID, subTag string) ParseResult {
 			}
 		}
 		current = nil
+		scopes = nil
+		activeListKey = ""
+		activeListIndent = -1
+	}
+
+	setField := func(prefix, k, v string) {
+		lk := strings.ToLower(k)
+		fullKey := lk
+		if prefix != "" {
+			fullKey = prefix + "." + lk
+		}
+		trimmedV := strings.TrimSpace(v)
+		if strings.HasPrefix(trimmedV, "{") && strings.HasSuffix(trimmedV, "}") {
+			sub := parseFlowMap(trimmedV[1 : len(trimmedV)-1])
+			for sk, sv := range sub {
+				current[fullKey+"."+strings.ToLower(sk)] = sv
+			}
+			return
+		}
+		if strings.HasPrefix(trimmedV, "[") && strings.HasSuffix(trimmedV, "]") {
+			current[fullKey] = parseFlowList(trimmedV[1 : len(trimmedV)-1])
+			return
+		}
+		current[fullKey] = unquoteYAML(trimmedV)
+	}
+
+	scopePrefix := func() string {
+		if len(scopes) == 0 {
+			return ""
+		}
+		parts := make([]string, len(scopes))
+		for i, sc := range scopes {
+			parts[i] = sc.key
+		}
+		return strings.Join(parts, ".")
 	}
 
 	for _, raw := range lines {
@@ -577,40 +632,177 @@ func parseClashYAML(text, subID, subTag string) ParseResult {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") && !strings.HasPrefix(raw, "-") {
-			if strings.HasPrefix(trimmed, "proxies:") {
+		indent := countYAMLIndent(raw)
+
+		if !inProxies {
+			if strings.HasPrefix(trimmed, "proxies:") && (trimmed == "proxies:" || strings.HasPrefix(strings.TrimSpace(trimmed[len("proxies:"):]), "#")) {
 				inProxies = true
+				proxiesIndent = indent
+				itemIndent = -1
+			}
+			continue
+		}
+
+		// Leaving proxies: section when a non-list key returns to proxiesIndent or outer level.
+		if indent <= proxiesIndent && !strings.HasPrefix(trimmed, "-") {
+			flush()
+			inProxies = false
+			continue
+		}
+
+		isDash := trimmed == "-" || strings.HasPrefix(trimmed, "- ")
+		if isDash {
+			if itemIndent < 0 {
+				itemIndent = indent
+			}
+			// Nested list item (e.g., alpn: \n - h2) belongs to the current proxy, not a new proxy.
+			if current != nil && indent > itemIndent {
+				val := unquoteYAML(stripYAMLComment(strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))))
+				if val != "" && activeListKey != "" {
+					if prev := strVal(current, activeListKey); prev != "" {
+						current[activeListKey] = prev + "," + val
+					} else {
+						current[activeListKey] = val
+					}
+				}
 				continue
 			}
-			if inProxies {
-				flush()
-				inProxies = false
-			}
-			continue
-		}
-		if !inProxies {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "- ") {
+
 			flush()
-			item := strings.TrimSpace(trimmed[2:])
+			item := stripYAMLComment(strings.TrimSpace(strings.TrimPrefix(trimmed, "-")))
 			if strings.HasPrefix(item, "{") && strings.HasSuffix(item, "}") {
 				current = parseFlowMap(item[1 : len(item)-1])
 				flush()
 				continue
 			}
 			current = map[string]any{}
-			if k, v, ok := splitYAMLKV(item); ok {
-				current[k] = v
+			scopes = nil
+			activeListKey = ""
+			activeListIndent = -1
+			if item != "" {
+				if k, v, ok := splitYAMLKVRaw(item); ok {
+					if v == "" {
+						lk := strings.ToLower(k)
+						scopes = append(scopes, indentScope{indent: indent + 2, key: lk})
+						activeListKey = lk
+						activeListIndent = indent + 2
+					} else {
+						setField("", k, v)
+					}
+				}
 			}
-		} else if current != nil {
-			if k, v, ok := splitYAMLKV(trimmed); ok {
-				current[k] = v
+			continue
+		}
+
+		if current == nil {
+			continue
+		}
+
+		// Pop nested map scopes that are at or deeper than this line's indent.
+		for len(scopes) > 0 && indent <= scopes[len(scopes)-1].indent {
+			scopes = scopes[:len(scopes)-1]
+		}
+		if activeListKey != "" && indent <= activeListIndent {
+			activeListKey = ""
+			activeListIndent = -1
+		}
+
+		if k, v, ok := splitYAMLKVRaw(trimmed); ok {
+			lk := strings.ToLower(k)
+			pfx := scopePrefix()
+			fullKey := lk
+			if pfx != "" {
+				fullKey = pfx + "." + lk
+			}
+			if v == "" {
+				scopes = append(scopes, indentScope{indent: indent, key: lk})
+				activeListKey = fullKey
+				activeListIndent = indent
+			} else {
+				setField(pfx, k, v)
 			}
 		}
 	}
 	flush()
 	return res
+}
+
+func countYAMLIndent(raw string) int {
+	n := 0
+	for _, r := range raw {
+		switch r {
+		case ' ':
+			n++
+		case '\t':
+			n += 2
+		default:
+			return n
+		}
+	}
+	return n
+}
+
+func stripYAMLComment(s string) string {
+	quote := rune(0)
+	var prev rune
+	for i, r := range s {
+		if quote != 0 {
+			if r == quote && prev != '\\' {
+				quote = 0
+			}
+			prev = r
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			prev = r
+			continue
+		}
+		if r == '#' && (i == 0 || prev == ' ' || prev == '\t') {
+			return strings.TrimSpace(s[:i])
+		}
+		prev = r
+	}
+	return strings.TrimSpace(s)
+}
+
+func unquoteYAML(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 {
+		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
+			return s[1 : len(s)-1]
+		}
+	}
+	return s
+}
+
+func parseFlowList(inner string) string {
+	var items []string
+	var cur strings.Builder
+	quote := rune(0)
+	for _, r := range inner {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+			cur.WriteRune(r)
+		case r == '\'' || r == '"':
+			quote = r
+			cur.WriteRune(r)
+		case r == ',':
+			if v := unquoteYAML(cur.String()); v != "" {
+				items = append(items, v)
+			}
+			cur.Reset()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if v := unquoteYAML(cur.String()); v != "" {
+		items = append(items, v)
+	}
+	return strings.Join(items, ",")
 }
 
 func parseFlowMap(inner string) map[string]any {
@@ -648,21 +840,47 @@ func parseFlowMap(inner string) map[string]any {
 		parts = append(parts, cur.String())
 	}
 	for _, p := range parts {
-		if k, v, ok := splitYAMLKV(p); ok {
-			out[k] = v
+		if k, v, ok := splitYAMLKVRaw(p); ok {
+			lk := strings.ToLower(k)
+			if strings.HasPrefix(v, "{") && strings.HasSuffix(v, "}") {
+				for sk, sv := range parseFlowMap(v[1 : len(v)-1]) {
+					out[lk+"."+strings.ToLower(sk)] = sv
+				}
+			} else if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+				out[lk] = parseFlowList(v[1 : len(v)-1])
+			} else {
+				out[lk] = unquoteYAML(v)
+			}
 		}
 	}
 	return out
 }
 
-func splitYAMLKV(s string) (string, string, bool) {
-	idx := strings.Index(s, ":")
+func splitYAMLKVRaw(s string) (string, string, bool) {
+	s = strings.TrimSpace(s)
+	quote := rune(0)
+	idx := -1
+	for i, r := range s {
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			continue
+		}
+		if r == ':' && (i+1 == len(s) || s[i+1] == ' ' || s[i+1] == '\t') {
+			idx = i
+			break
+		}
+	}
 	if idx <= 0 {
 		return "", "", false
 	}
-	k := strings.Trim(strings.TrimSpace(s[:idx]), `"'`)
-	v := strings.TrimSpace(s[idx+1:])
-	v = strings.Trim(v, `"'`)
+	k := unquoteYAML(s[:idx])
+	v := stripYAMLComment(s[idx+1:])
 	return k, v, k != ""
 }
 
@@ -698,20 +916,62 @@ func hostPort(host string, port int) string {
 	return fmt.Sprintf("%s:%d", host, port)
 }
 
+func boolVal(m map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		switch strings.ToLower(strVal(m, k)) {
+		case "true", "1", "yes":
+			return true
+		}
+	}
+	return false
+}
+
 func synthURI(proto, name, host string, port int, m map[string]any) string {
 	hp := hostPort(host, port)
 	frag := url.QueryEscape(name)
+	netType := strings.ToLower(firstNonEmpty(strVal(m, "network"), strVal(m, "transport.type")))
+	wsPath := firstNonEmpty(strVal(m, "ws-opts.path"), strVal(m, "ws-path"), strVal(m, "h2-opts.path"), strVal(m, "http-opts.path"), strVal(m, "path"))
+	wsHost := firstNonEmpty(strVal(m, "ws-opts.headers.host"), strVal(m, "ws-headers.host"), strVal(m, "h2-opts.host"), strVal(m, "http-opts.headers.host"), strVal(m, "host"))
+	grpcSvc := firstNonEmpty(strVal(m, "grpc-opts.grpc-service-name"), strVal(m, "grpc-service-name"), strVal(m, "service-name"))
+	alpn := strVal(m, "alpn")
+	fp := firstNonEmpty(strVal(m, "client-fingerprint"), strVal(m, "fp"))
+	insecure := boolVal(m, "skip-cert-verify", "allow-insecure", "insecure")
+
 	switch canonProto(proto) {
 	case "ss":
-		cipher := strVal(m, "cipher")
-		if cipher == "" {
-			cipher = strVal(m, "method")
-		}
+		cipher := firstNonEmpty(strVal(m, "cipher"), strVal(m, "method"))
 		pass := strVal(m, "password")
 		if cipher == "" || pass == "" {
 			return ""
 		}
 		auth := base64.RawURLEncoding.EncodeToString([]byte(cipher + ":" + pass))
+		if plugin := strVal(m, "plugin"); plugin != "" {
+			var opts []string
+			opts = append(opts, plugin)
+			if mode := firstNonEmpty(strVal(m, "plugin-opts.mode"), strVal(m, "obfs")); mode != "" {
+				if strings.Contains(plugin, "obfs") {
+					opts = append(opts, "obfs="+mode)
+				} else {
+					opts = append(opts, "mode="+mode)
+				}
+			}
+			if ph := firstNonEmpty(strVal(m, "plugin-opts.host"), strVal(m, "obfs-host")); ph != "" {
+				if strings.Contains(plugin, "obfs") {
+					opts = append(opts, "obfs-host="+ph)
+				} else {
+					opts = append(opts, "host="+ph)
+				}
+			}
+			if pp := strVal(m, "plugin-opts.path"); pp != "" {
+				opts = append(opts, "path="+pp)
+			}
+			if boolVal(m, "plugin-opts.tls") {
+				opts = append(opts, "tls")
+			}
+			q := url.Values{}
+			q.Set("plugin", strings.Join(opts, ";"))
+			return fmt.Sprintf("ss://%s@%s/?%s#%s", auth, hp, q.Encode(), frag)
+		}
 		return fmt.Sprintf("ss://%s@%s#%s", auth, hp, frag)
 	case "trojan":
 		pass := strVal(m, "password")
@@ -722,20 +982,79 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 		if sni := firstNonEmpty(strVal(m, "sni"), strVal(m, "servername")); sni != "" {
 			q.Set("sni", sni)
 		}
-		return fmt.Sprintf("trojan://%s@%s?%s#%s", url.QueryEscape(pass), hp, q.Encode(), frag)
+		if netType != "" && netType != "tcp" {
+			q.Set("type", netType)
+		}
+		if wsPath != "" {
+			q.Set("path", wsPath)
+		}
+		if wsHost != "" {
+			q.Set("host", wsHost)
+		}
+		if grpcSvc != "" {
+			q.Set("serviceName", grpcSvc)
+		}
+		if alpn != "" {
+			q.Set("alpn", alpn)
+		}
+		if fp != "" {
+			q.Set("fp", fp)
+		}
+		if insecure {
+			q.Set("allowInsecure", "1")
+		}
+		if enc := q.Encode(); enc != "" {
+			return fmt.Sprintf("trojan://%s@%s?%s#%s", url.QueryEscape(pass), hp, enc, frag)
+		}
+		return fmt.Sprintf("trojan://%s@%s#%s", url.QueryEscape(pass), hp, frag)
 	case "vless":
 		uuid := strVal(m, "uuid")
 		if uuid == "" {
 			return ""
 		}
 		q := url.Values{}
-		q.Set("encryption", "none")
+		q.Set("encryption", firstNonEmpty(strVal(m, "encryption"), "none"))
 		if flow := strVal(m, "flow"); flow != "" {
 			q.Set("flow", flow)
 		}
-		if sni := firstNonEmpty(strVal(m, "servername"), strVal(m, "sni")); sni != "" {
-			q.Set("sni", sni)
+		if netType != "" && netType != "tcp" {
+			q.Set("type", netType)
+		}
+		if wsPath != "" {
+			q.Set("path", wsPath)
+		}
+		if wsHost != "" {
+			q.Set("host", wsHost)
+		}
+		if grpcSvc != "" {
+			q.Set("serviceName", grpcSvc)
+		}
+		pbk := firstNonEmpty(strVal(m, "reality-opts.public-key"), strVal(m, "pbk"))
+		sid := firstNonEmpty(strVal(m, "reality-opts.short-id"), strVal(m, "sid"))
+		sni := firstNonEmpty(strVal(m, "servername"), strVal(m, "sni"))
+		if pbk != "" {
+			q.Set("security", "reality")
+			q.Set("pbk", pbk)
+			if sid != "" {
+				q.Set("sid", sid)
+			}
+			if sni != "" {
+				q.Set("sni", sni)
+			}
+		} else if boolVal(m, "tls") || sni != "" {
 			q.Set("security", "tls")
+			if sni != "" {
+				q.Set("sni", sni)
+			}
+		}
+		if alpn != "" {
+			q.Set("alpn", alpn)
+		}
+		if fp != "" {
+			q.Set("fp", fp)
+		}
+		if insecure {
+			q.Set("allowInsecure", "1")
 		}
 		return fmt.Sprintf("vless://%s@%s?%s#%s", url.QueryEscape(uuid), hp, q.Encode(), frag)
 	case "vmess":
@@ -743,11 +1062,28 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 		if uuid == "" {
 			return ""
 		}
+		tlsFlag := ""
+		if boolVal(m, "tls") {
+			tlsFlag = "tls"
+		}
+		aid := intVal(m, "alterid")
+		if aid == 0 {
+			aid = intVal(m, "alterId")
+		}
 		payload := map[string]any{
 			"v": "2", "ps": name, "add": host, "port": strconv.Itoa(port),
-			"id": uuid, "aid": 0, "scy": firstNonEmpty(strVal(m, "cipher"), "auto"),
-			"net": firstNonEmpty(strVal(m, "network"), "tcp"), "type": "none",
-			"sni": firstNonEmpty(strVal(m, "servername"), strVal(m, "sni")),
+			"id": uuid, "aid": aid, "scy": firstNonEmpty(strVal(m, "cipher"), "auto"),
+			"net": firstNonEmpty(netType, "tcp"), "type": "none",
+			"host": wsHost,
+			"path": firstNonEmpty(wsPath, grpcSvc),
+			"tls":  tlsFlag,
+			"sni":  firstNonEmpty(strVal(m, "servername"), strVal(m, "sni")),
+		}
+		if alpn != "" {
+			payload["alpn"] = alpn
+		}
+		if fp != "" {
+			payload["fp"] = fp
 		}
 		b, _ := json.Marshal(payload)
 		return "vmess://" + base64.StdEncoding.EncodeToString(b)
@@ -757,14 +1093,51 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 			return ""
 		}
 		q := url.Values{}
-		if sni := strVal(m, "sni"); sni != "" {
+		if sni := firstNonEmpty(strVal(m, "sni"), strVal(m, "servername")); sni != "" {
 			q.Set("sni", sni)
 		}
-		return fmt.Sprintf("hysteria2://%s@%s?%s#%s", url.QueryEscape(pass), hp, q.Encode(), frag)
+		if obfs := strVal(m, "obfs"); obfs != "" {
+			q.Set("obfs", obfs)
+			if obfsPw := strVal(m, "obfs-password"); obfsPw != "" {
+				q.Set("obfs-password", obfsPw)
+			}
+		}
+		if mport := strVal(m, "ports"); mport != "" {
+			q.Set("mport", mport)
+		}
+		if alpn != "" {
+			q.Set("alpn", alpn)
+		}
+		if insecure {
+			q.Set("insecure", "1")
+		}
+		if enc := q.Encode(); enc != "" {
+			return fmt.Sprintf("hysteria2://%s@%s?%s#%s", url.QueryEscape(pass), hp, enc, frag)
+		}
+		return fmt.Sprintf("hysteria2://%s@%s#%s", url.QueryEscape(pass), hp, frag)
 	case "tuic":
 		uuid, pass := strVal(m, "uuid"), strVal(m, "password")
 		if uuid == "" || pass == "" {
 			return ""
+		}
+		q := url.Values{}
+		if sni := firstNonEmpty(strVal(m, "sni"), strVal(m, "servername")); sni != "" {
+			q.Set("sni", sni)
+		}
+		if alpn != "" {
+			q.Set("alpn", alpn)
+		}
+		if cc := strVal(m, "congestion-controller"); cc != "" {
+			q.Set("congestion_control", cc)
+		}
+		if urm := strVal(m, "udp-relay-mode"); urm != "" {
+			q.Set("udp_relay_mode", urm)
+		}
+		if insecure {
+			q.Set("allow_insecure", "1")
+		}
+		if enc := q.Encode(); enc != "" {
+			return fmt.Sprintf("tuic://%s:%s@%s?%s#%s", url.QueryEscape(uuid), url.QueryEscape(pass), hp, enc, frag)
 		}
 		return fmt.Sprintf("tuic://%s:%s@%s#%s", url.QueryEscape(uuid), url.QueryEscape(pass), hp, frag)
 	case "anytls":
@@ -772,11 +1145,34 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 		if pass == "" {
 			return ""
 		}
+		q := url.Values{}
+		if sni := firstNonEmpty(strVal(m, "sni"), strVal(m, "servername")); sni != "" {
+			q.Set("sni", sni)
+		}
+		if alpn != "" {
+			q.Set("alpn", alpn)
+		}
+		if insecure {
+			q.Set("insecure", "1")
+		}
+		if enc := q.Encode(); enc != "" {
+			return fmt.Sprintf("anytls://%s@%s?%s#%s", url.QueryEscape(pass), hp, enc, frag)
+		}
 		return fmt.Sprintf("anytls://%s@%s#%s", url.QueryEscape(pass), hp, frag)
 	case "juicity":
 		uuid, pass := strVal(m, "uuid"), strVal(m, "password")
 		if uuid == "" || pass == "" {
 			return ""
+		}
+		q := url.Values{}
+		if sni := firstNonEmpty(strVal(m, "sni"), strVal(m, "servername")); sni != "" {
+			q.Set("sni", sni)
+		}
+		if insecure {
+			q.Set("allow_insecure", "1")
+		}
+		if enc := q.Encode(); enc != "" {
+			return fmt.Sprintf("juicity://%s:%s@%s?%s#%s", url.QueryEscape(uuid), url.QueryEscape(pass), hp, enc, frag)
 		}
 		return fmt.Sprintf("juicity://%s:%s@%s#%s", url.QueryEscape(uuid), url.QueryEscape(pass), hp, frag)
 	case "socks5":

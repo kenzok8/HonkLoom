@@ -193,3 +193,67 @@ func TestRenderDeviceRoutingCompatAndPolicies(t *testing.T) {
 		t.Fatalf("expected reverse overlap rule %q:\n%s", wantRev, out4.ConfigDAE)
 	}
 }
+
+func TestRenderDAEEngineSyntaxAndModes(t *testing.T) {
+	st := model.DefaultState()
+	st.Global.Engine = model.EngineDAE
+	st.Global.LanInterfaces = []string{"br-lan"}
+	st.Global.NativeAPIEnabled = true
+	st.Global.NativeAPIListen = "127.0.0.1:9527"
+	st.Nodes = []model.Node{
+		{ID: "n1", Tag: "hk1", Name: "HK 01", Protocol: "vless", URI: "vless://1111@1.1.1.1:443#HK", Region: "HK", Enabled: true},
+		{ID: "n2", Tag: "ssr1", Name: "Legacy SSR", Protocol: "ssr", URI: "ssr://abc", Region: "HK", Enabled: true},
+		{ID: "n3", Tag: "snell1", Name: "Snell", Protocol: "snell", URI: "snell://xyz", Region: "HK", Enabled: true},
+	}
+	st.Groups = []model.Group{
+		{ID: "g1", Name: "proxy", Policy: "selector", SelectedNode: "n1"},
+		{ID: "g2", Name: "ai_service", Policy: "score", Tolerance: 60},
+	}
+	st.Routing.DeviceRules = []model.DeviceRule{
+		{ID: "d1", Enabled: true, Target: "192.168.3.10", Policy: "direct"},
+	}
+
+	out := RenderWithOptions(st, RenderOptions{Engine: model.EngineDAE, PanelPort: 2027, Mode: "rule"})
+	if out.SecretsDAE != "" {
+		t.Fatalf("dae engine should not emit secrets.dae")
+	}
+	for _, want := range []string{
+		"tproxy_port: 12345",
+		"check_tolerance: 60ms",
+		"api {\n    enabled: true\n    listen: '127.0.0.1:9527'\n    allow_anonymous_loopback: true\n    direct_stats: true\n}",
+		"ssr1: 'ssr://abc'",
+		"filter: name('hk1')\n        policy: fixed(0)",
+		"policy: min_moving_avg",
+		"cndns: 'https://dns.alidns.com/dns-query'",
+		"fallbackdns: 'https://dns.google/dns-query'",
+		"sport(2027, 22) -> must_direct",
+		"sip(192.168.3.10/32) && !dport(53) -> must_direct",
+	} {
+		if !strings.Contains(out.ConfigDAE, want) {
+			t.Fatalf("dae rule output missing %q:\n%s", want, out.ConfigDAE)
+		}
+	}
+	for _, forbid := range []string{"snell://", "direct(must)", "experimental {", "include {", "nfqueue_enable", "-> direct\n        remote:"} {
+		if strings.Contains(out.ConfigDAE, forbid) {
+			t.Fatalf("dae output must not contain %q:\n%s", forbid, out.ConfigDAE)
+		}
+	}
+
+	// Non-loopback API listener without secret must safely fall back to 127.0.0.1:9527.
+	st.Global.NativeAPIListen = "0.0.0.0:9527"
+	st.Global.ClashAPISecret = ""
+	outFallback := RenderWithOptions(st, RenderOptions{Engine: model.EngineDAE, PanelPort: 2027, Mode: "rule"})
+	if !strings.Contains(outFallback.ConfigDAE, "listen: '127.0.0.1:9527'") {
+		t.Fatalf("expected non-loopback without secret to fall back to loopback:\n%s", outFallback.ConfigDAE)
+	}
+
+	// Global & direct modes.
+	outGlobal := RenderWithOptions(st, RenderOptions{Engine: model.EngineDAE, PanelPort: 2027, Mode: "global"})
+	if !strings.Contains(outGlobal.ConfigDAE, "# honkloom:mode=global") || strings.Contains(outGlobal.ConfigDAE, "domain(geosite: cn) -> direct") {
+		t.Fatalf("unexpected dae global mode output:\n%s", outGlobal.ConfigDAE)
+	}
+	outDirect := RenderWithOptions(st, RenderOptions{Engine: model.EngineDAE, PanelPort: 2027, Mode: "direct"})
+	if !strings.Contains(outDirect.ConfigDAE, "# honkloom:mode=direct") || !strings.Contains(outDirect.ConfigDAE, "fallback: direct") {
+		t.Fatalf("unexpected dae direct mode output:\n%s", outDirect.ConfigDAE)
+	}
+}

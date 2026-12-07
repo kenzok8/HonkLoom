@@ -31,7 +31,25 @@ type AuthConfig struct {
 	PasswordHash string `json:"passwordHash,omitempty"`
 }
 
+const (
+	EngineAuto = "auto"
+	EngineHonk = "honk"
+	EngineDAE  = "dae"
+)
+
+func NormalizeEngine(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case EngineHonk:
+		return EngineHonk
+	case EngineDAE:
+		return EngineDAE
+	default:
+		return EngineAuto
+	}
+}
+
 type GlobalConfig struct {
+	Engine                    string   `json:"engine,omitempty"`     // auto | honk | dae
 	DeployRole                string   `json:"deployRole,omitempty"` // router | gateway | local
 	WanInterface              string   `json:"wanInterface"`
 	LanInterfaces             []string `json:"lanInterfaces"`
@@ -259,6 +277,7 @@ func DefaultState() AppState {
 			Username: "admin",
 		},
 		Global: GlobalConfig{
+			Engine:                    EngineAuto,
 			DeployRole:                role,
 			WanInterface:              "auto",
 			LanInterfaces:             lans,

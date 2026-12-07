@@ -181,6 +181,9 @@ window.HonkStore = (() => {
   async function saveState() {
     const res = await request("/api/v1/state", { method: "PUT", body: JSON.stringify(data.state) });
     data.state = res.state;
+    if (res.runtime) data.runtime = res.runtime;
+    if (res.doctor) data.doctor = res.doctor;
+    data.updates = null;
     data.previewDae = "";
     clearDirty();
     return res;

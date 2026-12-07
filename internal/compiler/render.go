@@ -2,6 +2,8 @@ package compiler
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -39,6 +41,11 @@ func safeIdent(s string) string {
 }
 
 func EnabledNodes(st model.AppState) []model.Node {
+	return EnabledNodesForEngine(st, st.Global.Engine)
+}
+
+func EnabledNodesForEngine(st model.AppState, engine string) []model.Node {
+	isDAE := strings.EqualFold(strings.TrimSpace(engine), model.EngineDAE)
 	enabledSubs := map[string]bool{}
 	for _, s := range st.Subscriptions {
 		if s.Enabled {
@@ -52,13 +59,13 @@ func EnabledNodes(st model.AppState) []model.Node {
 			continue
 		}
 		low := strings.ToLower(strings.TrimSpace(n.URI))
-		if strings.HasPrefix(low, "ssr://") || strings.HasPrefix(low, "snell://") {
+		if strings.HasPrefix(low, "snell://") || (!isDAE && strings.HasPrefix(low, "ssr://")) {
 			continue
 		}
 		if n.SubID != "" && !enabledSubs[n.SubID] {
 			continue
 		}
-		// Deduplicate by canonical endpoint fingerprint so honk-core never fails with duplicate-node-id.
+		// Deduplicate by canonical endpoint fingerprint so core never fails with duplicate-node-id.
 		key := model.CanonicalNodeKey(n.URI)
 		if key != "" {
 			if seenKeys[key] {
@@ -140,9 +147,34 @@ type RenderOutput struct {
 	SecretsDAE string
 }
 
-// Render compiles AppState into Honk-native config.dae and isolated secrets.dae.
-// Never puts secret fields into config.dae (which would force Honk into read-only mode).
+type RenderOptions struct {
+	Engine    string // honk | dae
+	PanelPort int
+	Mode      string // rule | global | direct (applied by dae engine)
+}
+
+// Render compiles AppState into config.dae (and isolated secrets.dae for Honk).
 func Render(st model.AppState, panelPort int) RenderOutput {
+	return RenderWithOptions(st, RenderOptions{
+		Engine:    st.Global.Engine,
+		PanelPort: panelPort,
+		Mode:      "rule",
+	})
+}
+
+func RenderWithOptions(st model.AppState, opts RenderOptions) RenderOutput {
+	if opts.PanelPort <= 0 {
+		opts.PanelPort = 2027
+	}
+	if strings.EqualFold(strings.TrimSpace(opts.Engine), model.EngineDAE) {
+		return renderDAE(st, opts)
+	}
+	return renderHonk(st, opts.PanelPort)
+}
+
+// renderHonk compiles AppState into Honk-native config.dae and isolated secrets.dae.
+// Never puts secret fields into config.dae (which would force Honk into read-only mode).
+func renderHonk(st model.AppState, panelPort int) RenderOutput {
 	if panelPort <= 0 {
 		panelPort = 2027
 	}
@@ -244,7 +276,7 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 	b.WriteString("}\n\n")
 
 	// node {} — emit enabled deduplicated nodes directly so SSR, info & duplicate nodes are never passed to core.
-	activeNodes := EnabledNodes(st)
+	activeNodes := EnabledNodesForEngine(st, model.EngineHonk)
 	emittedTagByID := map[string]string{}
 	emittedTagByKey := map[string]string{}
 	if len(activeNodes) > 0 {
@@ -440,7 +472,7 @@ func Render(st model.AppState, panelPort int) RenderOutput {
 	b.WriteString("    domain(connectivitycheck.gstatic.com, msftconnecttest.com) -> direct\n")
 
 	// Per-device source IP routing (above custom domain rules and scenarios)
-	if devLines := renderDeviceRoutingLines(st.Routing); len(devLines) > 0 {
+	if devLines := renderDeviceRoutingLines(st.Routing, "direct(must)"); len(devLines) > 0 {
 		b.WriteString("    # honkloom:device-routing-begin\n")
 		for _, ln := range devLines {
 			fmt.Fprintf(&b, "    %s\n", ln)
@@ -662,7 +694,7 @@ func formatSipArg(cidr string) string {
 	return cidr
 }
 
-func renderDeviceRoutingLines(r model.RoutingConfig) []string {
+func renderDeviceRoutingLines(r model.RoutingConfig, mustDirect string) []string {
 	var lines []string
 	var pendingDirect []string
 	seenPending := map[string]bool{}
@@ -674,9 +706,9 @@ func renderDeviceRoutingLines(r model.RoutingConfig) []string {
 			return
 		}
 		if len(excludedRoute) == 0 {
-			lines = append(lines, fmt.Sprintf("sip(%s) && !dport(53) -> direct(must)", strings.Join(pendingDirect, ", ")))
+			lines = append(lines, fmt.Sprintf("sip(%s) && !dport(53) -> %s", strings.Join(pendingDirect, ", "), mustDirect))
 		} else {
-			lines = append(lines, fmt.Sprintf("sip(%s) && !sip(%s) && !dport(53) -> direct(must)", strings.Join(pendingDirect, ", "), strings.Join(excludedRoute, ", ")))
+			lines = append(lines, fmt.Sprintf("sip(%s) && !sip(%s) && !dport(53) -> %s", strings.Join(pendingDirect, ", "), strings.Join(excludedRoute, ", "), mustDirect))
 		}
 		pendingDirect = nil
 		seenPending = map[string]bool{}
@@ -710,9 +742,9 @@ func renderDeviceRoutingLines(r model.RoutingConfig) []string {
 
 	if strings.ToLower(strings.TrimSpace(r.DeviceDefaultPolicy)) == "direct" {
 		if len(excludedRoute) == 0 {
-			lines = append(lines, fmt.Sprintf("sip(%s) && !dport(53) -> direct(must)", strings.Join(privateLANCIDRs, ", ")))
+			lines = append(lines, fmt.Sprintf("sip(%s) && !dport(53) -> %s", strings.Join(privateLANCIDRs, ", "), mustDirect))
 		} else {
-			lines = append(lines, fmt.Sprintf("sip(%s) && !sip(%s) && !dport(53) -> direct(must)", strings.Join(privateLANCIDRs, ", "), strings.Join(excludedRoute, ", ")))
+			lines = append(lines, fmt.Sprintf("sip(%s) && !sip(%s) && !dport(53) -> %s", strings.Join(privateLANCIDRs, ", "), strings.Join(excludedRoute, ", "), mustDirect))
 		}
 	}
 	return lines
@@ -731,6 +763,558 @@ func normalizeHonkPolicy(p string) string {
 	default:
 		return "score"
 	}
+}
+
+func normalizeDaePolicy(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "min_moving_avg", "min_avg10", "min", "random":
+		return strings.ToLower(strings.TrimSpace(p))
+	case "score", "urltest":
+		return "min_moving_avg"
+	case "min_last_delay":
+		return "min"
+	case "fallback", "fixed", "fixed(0)":
+		return "fixed(0)"
+	case "loadbalance", "roundrobin":
+		return "random"
+	case "selector", "select":
+		return "fixed(0)"
+	default:
+		return "min_moving_avg"
+	}
+}
+
+func normalizeDaeDNSUpstream(raw, fallback string) string {
+	s := sanitizeQuote(raw)
+	if s == "" {
+		return fallback
+	}
+	// Honk defaults encode SNI via ?tls_server_name=host; dae expects the hostname directly.
+	if strings.HasPrefix(s, "https://") && strings.Contains(s, "tls_server_name=") {
+		if u, err := url.Parse(s); err == nil {
+			if sni := strings.TrimSpace(u.Query().Get("tls_server_name")); sni != "" {
+				q := u.Query()
+				q.Del("tls_server_name")
+				u.Host = sni
+				u.RawQuery = q.Encode()
+				return u.String()
+			}
+		}
+	}
+	return s
+}
+
+func isLoopbackListen(listen string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(listen))
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func normalizeDaeOutbound(out string) string {
+	out = strings.TrimSpace(out)
+	if out == "direct(must)" {
+		return "must_direct"
+	}
+	return out
+}
+
+func normalizeDaeRawLine(line string) string {
+	return strings.ReplaceAll(line, "direct(must)", "must_direct")
+}
+
+// renderDAE compiles AppState into dae-native config.dae (single file, chmod 0600).
+func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
+	panelPort := opts.PanelPort
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
+	if mode != "global" && mode != "direct" {
+		mode = "rule"
+	}
+
+	var b strings.Builder
+	b.WriteString("# Generated by HonkLoom for dae engine.\n\n")
+
+	// global {}
+	g := st.Global
+	var cleanLans []string
+	if strings.ToLower(strings.TrimSpace(g.DeployRole)) != "local" {
+		for _, it := range g.LanInterfaces {
+			if c := sanitizeQuote(it); c != "" {
+				cleanLans = append(cleanLans, c)
+			}
+		}
+	}
+	lan := strings.Join(cleanLans, ",")
+	wan := sanitizeQuote(g.WanInterface)
+	if wan == "" {
+		wan = "auto"
+	}
+	dial := sanitizeQuote(g.DialMode)
+	if dial == "" {
+		dial = "domain"
+	}
+	logLevel := sanitizeQuote(g.LogLevel)
+	if logLevel == "" {
+		logLevel = "info"
+	}
+	checkInt := sanitizeQuote(g.CheckInterval)
+	if checkInt == "" {
+		checkInt = "30s"
+	}
+	tcpURL := sanitizeQuote(g.TcpCheckURL)
+	if tcpURL == "" {
+		tcpURL = "http://cp.cloudflare.com,1.1.1.1,2606:4700:4700::1111"
+	}
+	udpDNS := strings.ReplaceAll(sanitizeQuote(g.UdpCheckDNS), " ", "")
+	if udpDNS == "" {
+		udpDNS = "dns.google:53,8.8.8.8,2001:4860:4860::8888"
+	}
+	tol := 50
+	for _, grp := range st.Groups {
+		if grp.Tolerance > 0 {
+			tol = grp.Tolerance
+			break
+		}
+	}
+
+	b.WriteString("global {\n")
+	b.WriteString("    tproxy_port: 12345\n")
+	b.WriteString("    tproxy_port_protect: true\n")
+	b.WriteString("    so_mark_from_dae: 0\n")
+	fmt.Fprintf(&b, "    log_level: %s\n", logLevel)
+	if lan != "" {
+		fmt.Fprintf(&b, "    lan_interface: %s\n", lan)
+	}
+	fmt.Fprintf(&b, "    wan_interface: %s\n", wan)
+	fmt.Fprintf(&b, "    auto_config_kernel_parameter: %t\n", g.AutoConfigKernelParameter)
+	fmt.Fprintf(&b, "    dial_mode: %s\n", dial)
+	fmt.Fprintf(&b, "    allow_insecure: %t\n", g.AllowInsecure)
+	fmt.Fprintf(&b, "    tcp_check_url: '%s'\n", tcpURL)
+	b.WriteString("    tcp_check_http_method: HEAD\n")
+	fmt.Fprintf(&b, "    udp_check_dns: '%s'\n", udpDNS)
+	fmt.Fprintf(&b, "    check_interval: %s\n", checkInt)
+	fmt.Fprintf(&b, "    check_tolerance: %dms\n", tol)
+	b.WriteString("}\n\n")
+
+	// api {} — native HTTP control plane for traffic stats & connections.
+	if g.NativeAPIEnabled {
+		listen := sanitizeQuote(g.NativeAPIListen)
+		if listen == "" {
+			listen = "127.0.0.1:9527"
+		}
+		secret := sanitizeQuote(g.ClashAPISecret)
+		// dae rejects non-loopback listeners without secret; fall back to loopback.
+		if !isLoopbackListen(listen) && secret == "" {
+			listen = "127.0.0.1:9527"
+		}
+		b.WriteString("api {\n")
+		b.WriteString("    enabled: true\n")
+		fmt.Fprintf(&b, "    listen: '%s'\n", listen)
+		if secret != "" {
+			fmt.Fprintf(&b, "    secret: '%s'\n", secret)
+			b.WriteString("    allow_anonymous_loopback: false\n")
+		} else {
+			b.WriteString("    allow_anonymous_loopback: true\n")
+		}
+		b.WriteString("    direct_stats: true\n")
+		b.WriteString("}\n\n")
+	}
+
+	// node {}
+	activeNodes := EnabledNodesForEngine(st, model.EngineDAE)
+	emittedTagByID := map[string]string{}
+	emittedTagByKey := map[string]string{}
+	if len(activeNodes) > 0 {
+		b.WriteString("node {\n")
+		usedTags := map[string]bool{}
+		for i, n := range activeNodes {
+			base := safeIdent(n.Tag)
+			if base == "" || base == "proxy" {
+				base = fmt.Sprintf("n_%d", i+1)
+			}
+			tag := base
+			for suffix := 2; usedTags[tag]; suffix++ {
+				tag = fmt.Sprintf("%s_%d", base, suffix)
+			}
+			usedTags[tag] = true
+			if n.ID != "" {
+				emittedTagByID[n.ID] = tag
+			}
+			if k := model.CanonicalNodeKey(n.URI); k != "" {
+				emittedTagByKey[k] = tag
+			}
+			fmt.Fprintf(&b, "    %s: '%s'\n", tag, sanitizeQuote(n.URI))
+		}
+		b.WriteString("}\n\n")
+	}
+
+	resolveEmittedTag := func(n model.Node) string {
+		if n.ID != "" {
+			if t, ok := emittedTagByID[n.ID]; ok {
+				return t
+			}
+		}
+		if k := model.CanonicalNodeKey(n.URI); k != "" {
+			if t, ok := emittedTagByKey[k]; ok {
+				return t
+			}
+		}
+		return safeIdent(n.Tag)
+	}
+
+	// group {}
+	groups := st.Groups
+	if len(groups) == 0 {
+		groups = []model.Group{{Name: "proxy", Policy: "min_moving_avg"}}
+	}
+	seenGroups := map[string]bool{}
+	firstGroup := ""
+	b.WriteString("group {\n")
+	for _, grp := range groups {
+		gname := safeIdent(grp.Name)
+		if seenGroups[gname] {
+			continue
+		}
+		seenGroups[gname] = true
+		if firstGroup == "" {
+			firstGroup = gname
+		}
+		pol := normalizeDaePolicy(grp.Policy)
+		fmt.Fprintf(&b, "    %s {\n", gname)
+
+		selectedTag := ""
+		if grp.SelectedNode != "" && (strings.EqualFold(grp.Policy, "selector") || strings.EqualFold(grp.Policy, "select")) {
+			for _, n := range activeNodes {
+				if n.Tag == grp.SelectedNode || n.Name == grp.SelectedNode || n.ID == grp.SelectedNode {
+					selectedTag = resolveEmittedTag(n)
+					break
+				}
+			}
+		}
+
+		if selectedTag != "" {
+			fmt.Fprintf(&b, "        filter: name('%s')\n", sanitizeQuote(selectedTag))
+			b.WriteString("        policy: fixed(0)\n")
+			b.WriteString("    }\n")
+			continue
+		}
+
+		f := grp.Filter
+		hasFilter := len(f.SubIDs) > 0 || len(f.Regions) > 0 || len(f.IncludeKeywords) > 0 || len(f.ExcludeKeywords) > 0 || len(f.ManualNodeTags) > 0
+		emittedExact := false
+		if hasFilter && len(activeNodes) > 0 {
+			matched := MatchNodes(grp, activeNodes)
+			if len(matched) > 0 {
+				names := make([]string, 0, len(matched))
+				seenN := map[string]bool{}
+				for _, n := range matched {
+					t := resolveEmittedTag(n)
+					if t != "" && !seenN[t] {
+						seenN[t] = true
+						names = append(names, fmt.Sprintf("'%s'", sanitizeQuote(t)))
+					}
+				}
+				if len(names) > 0 {
+					fmt.Fprintf(&b, "        filter: name(%s)\n", strings.Join(names, ", "))
+					emittedExact = true
+				}
+			}
+		}
+		if !emittedExact && len(activeNodes) > 0 {
+			preds := []string{fmt.Sprintf("!name(regex: '%s')", infoExcludeRegex)}
+			if len(grp.Filter.Regions) > 0 {
+				var pats []string
+				for _, r := range grp.Filter.Regions {
+					code := strings.ToUpper(strings.TrimSpace(r))
+					if p, ok := regionRegexMap[code]; ok {
+						pats = append(pats, p)
+					} else if code != "" && code != "OTHER" {
+						pats = append(pats, sanitizeQuote(code))
+					}
+				}
+				if len(pats) > 0 {
+					preds = append(preds, fmt.Sprintf("name(regex: '%s')", strings.Join(pats, "|")))
+				}
+			}
+			if len(grp.Filter.IncludeKeywords) > 0 {
+				var kws []string
+				for _, kw := range grp.Filter.IncludeKeywords {
+					if c := sanitizeQuote(kw); c != "" {
+						kws = append(kws, fmt.Sprintf("keyword: '%s'", c))
+					}
+				}
+				if len(kws) > 0 {
+					preds = append(preds, fmt.Sprintf("name(%s)", strings.Join(kws, ", ")))
+				}
+			}
+			for _, kw := range grp.Filter.ExcludeKeywords {
+				if c := sanitizeQuote(kw); c != "" {
+					preds = append(preds, fmt.Sprintf("!name(keyword: '%s')", c))
+				}
+			}
+			fmt.Fprintf(&b, "        filter: %s\n", strings.Join(preds, " && "))
+		}
+		fmt.Fprintf(&b, "        policy: %s\n", pol)
+		b.WriteString("    }\n")
+	}
+	b.WriteString("}\n\n")
+
+	// dns {}
+	fallback := safeIdent(st.Routing.Fallback)
+	if !seenGroups[fallback] && fallback != "direct" {
+		fallback = firstGroup
+	}
+	cnDNS := normalizeDaeDNSUpstream(st.DNS.DomesticUpstream, "udp://dns.alidns.com:53")
+	osDNS := normalizeDaeDNSUpstream(st.DNS.OverseasUpstream, "tcp+udp://dns.google:53")
+	locDNS := normalizeDaeDNSUpstream(st.DNS.LocalUpstream, "udp://127.0.0.1:53")
+
+	b.WriteString("dns {\n")
+	b.WriteString("    ipversion_prefer: 4\n")
+	b.WriteString("    upstream {\n")
+	fmt.Fprintf(&b, "        cndns: '%s'\n", cnDNS)
+	fmt.Fprintf(&b, "        fallbackdns: '%s'\n", osDNS)
+	fmt.Fprintf(&b, "        localdns: '%s'\n", locDNS)
+	b.WriteString("    }\n")
+	b.WriteString("    routing {\n")
+	b.WriteString("        request {\n")
+	if st.Routing.BlockAds {
+		b.WriteString("            qname(geosite:category-ads-all) -> reject\n")
+	}
+	b.WriteString("            qname(geosite:private) -> localdns\n")
+	b.WriteString("            qname(geosite:cn) -> cndns\n")
+	b.WriteString("            fallback: fallbackdns\n")
+	b.WriteString("        }\n")
+	b.WriteString("        response {\n")
+	b.WriteString("            upstream(fallbackdns) -> accept\n")
+	b.WriteString("            qname(geosite:private) -> accept\n")
+	b.WriteString("            ip(geoip:cn) -> accept\n")
+	b.WriteString("            fallback: fallbackdns\n")
+	b.WriteString("        }\n")
+	b.WriteString("    }\n")
+	b.WriteString("}\n\n")
+
+	// routing {}
+	b.WriteString("routing {\n")
+	b.WriteString("    dip(224.0.0.0/3, 'ff00::/8') -> direct\n")
+	b.WriteString("    pname(honkloom, AdGuardHome, mosdns, mihomo, sing-box, clash, frpc, xray, v2ray) -> must_direct\n")
+	b.WriteString("    pname(qbittorrent, transmission-da, aria2c) -> must_direct\n")
+	b.WriteString("    dscp(4) -> must_direct\n")
+	b.WriteString("    pname(dnsmasq) && l4proto(udp) && dport(53) -> must_direct\n")
+	fmt.Fprintf(&b, "    sport(%d, 22) -> must_direct\n", panelPort)
+	b.WriteString("    l4proto(udp) && dport(123) -> direct\n")
+	b.WriteString("    domain(connectivitycheck.gstatic.com, msftconnecttest.com) -> direct\n")
+
+	if mode == "direct" {
+		b.WriteString("    # honkloom:mode=direct\n")
+		b.WriteString("    fallback: direct\n")
+		b.WriteString("}\n")
+		return RenderOutput{ConfigDAE: b.String()}
+	}
+
+	if devLines := renderDeviceRoutingLines(st.Routing, "must_direct"); len(devLines) > 0 {
+		b.WriteString("    # honkloom:device-routing-begin\n")
+		for _, ln := range devLines {
+			fmt.Fprintf(&b, "    %s\n", ln)
+		}
+		b.WriteString("    # honkloom:device-routing-end\n")
+	}
+
+	if mode == "global" {
+		b.WriteString("    # honkloom:mode=global\n")
+		b.WriteString("    dip(geoip:private) && !dport(53) -> must_direct\n")
+		b.WriteString("    domain(geosite:private) -> direct\n")
+		fmt.Fprintf(&b, "    fallback: %s\n", fallback)
+		b.WriteString("}\n")
+		return RenderOutput{ConfigDAE: b.String()}
+	}
+
+	for _, r := range st.Routing.CustomRules {
+		if !r.Enabled || strings.TrimSpace(r.Value) == "" {
+			continue
+		}
+		out := normalizeDaeOutbound(r.Outbound)
+		if out == "" {
+			out = fallback
+		}
+		val := sanitizeQuote(r.Value)
+		switch r.Match {
+		case "raw":
+			fmt.Fprintf(&b, "    %s\n", normalizeDaeRawLine(val))
+		case "domain":
+			fmt.Fprintf(&b, "    domain(%s) -> %s\n", val, out)
+		case "suffix":
+			fmt.Fprintf(&b, "    domain(suffix: %s) -> %s\n", val, out)
+		case "keyword":
+			fmt.Fprintf(&b, "    domain(keyword: %s) -> %s\n", val, out)
+		case "dip":
+			fmt.Fprintf(&b, "    dip(%s) -> %s\n", val, out)
+		case "pname":
+			fmt.Fprintf(&b, "    pname(%s) -> %s\n", val, out)
+		}
+	}
+
+	if snip := strings.TrimSpace(st.Routing.RawRoutingSnippet); snip != "" {
+		b.WriteString("    # honkloom:custom-snippet-begin\n")
+		for _, ln := range strings.Split(strings.ReplaceAll(snip, "\r\n", "\n"), "\n") {
+			t := strings.TrimSpace(ln)
+			if t == "" {
+				continue
+			}
+			fmt.Fprintf(&b, "    %s\n", normalizeDaeRawLine(t))
+		}
+		b.WriteString("    # honkloom:custom-snippet-end\n")
+	}
+
+	resolveOut := func(candidate, def string) string {
+		c := normalizeDaeOutbound(candidate)
+		if c == "" {
+			c = normalizeDaeOutbound(def)
+		}
+		if c == "direct" || c == "must_direct" || c == "block" {
+			return c
+		}
+		id := safeIdent(c)
+		if seenGroups[id] {
+			return id
+		}
+		return fallback
+	}
+	formatDomainItem := func(raw string) string {
+		s := strings.TrimSpace(sanitizeQuote(raw))
+		if s == "" {
+			return ""
+		}
+		low := strings.ToLower(s)
+		for _, pfx := range []string{"geosite:", "suffix:", "full:", "keyword:", "regexp:"} {
+			if strings.HasPrefix(low, pfx) {
+				rest := strings.TrimSpace(s[len(pfx):])
+				if rest == "" {
+					return ""
+				}
+				return pfx + " " + rest
+			}
+		}
+		return "suffix: " + s
+	}
+	emitOverride := func(ov model.ScenarioOverride, out string, keepIPRule string) bool {
+		hasDom := len(ov.Domains) > 0
+		hasRaw := len(ov.RawLines) > 0
+		if !hasDom && !hasRaw {
+			return false
+		}
+		if hasDom {
+			var parts []string
+			for _, d := range ov.Domains {
+				if f := formatDomainItem(d); f != "" {
+					parts = append(parts, f)
+				}
+			}
+			if keepIPRule != "" && !hasRaw {
+				b.WriteString("    " + keepIPRule + "\n")
+			}
+			if len(parts) > 0 {
+				fmt.Fprintf(&b, "    domain(%s) -> %s\n", strings.Join(parts, ", "), out)
+			}
+		}
+		for _, ln := range ov.RawLines {
+			t := normalizeDaeRawLine(strings.TrimSpace(ln))
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			if !strings.Contains(t, "->") {
+				fmt.Fprintf(&b, "    %s -> %s\n", t, out)
+			} else {
+				fmt.Fprintf(&b, "    %s\n", t)
+			}
+		}
+		return true
+	}
+
+	defaultOrder := []string{"private", "ads", "quic", "ai", "media", "steam", "china"}
+	order := st.Routing.ScenarioOrder
+	if len(order) == 0 {
+		order = defaultOrder
+	}
+	emitted := map[string]bool{}
+	emitScenario := func(key string) {
+		if emitted[key] {
+			return
+		}
+		emitted[key] = true
+		ov := st.Routing.ScenarioOverrides[key]
+		switch key {
+		case "private":
+			if st.Routing.PrivateDirect {
+				out := resolveOut(ov.Outbound, "direct")
+				if !emitOverride(ov, out, "dip(geoip: private) && !dport(53) -> must_direct") {
+					b.WriteString("    dip(geoip: private) && !dport(53) -> must_direct\n")
+					fmt.Fprintf(&b, "    domain(geosite: private) -> %s\n", out)
+				}
+			}
+		case "steam":
+			if st.Routing.SteamDirect {
+				out := resolveOut(ov.Outbound, "direct")
+				if !emitOverride(ov, out, "") {
+					fmt.Fprintf(&b, "    domain(geosite: steam@cn, suffix: steamcontent.com) -> %s\n", out)
+				}
+			}
+		case "quic":
+			if st.Routing.BlockQUIC {
+				out := resolveOut(ov.Outbound, "block")
+				if !emitOverride(ov, out, "") {
+					fmt.Fprintf(&b, "    l4proto(udp) && dport(443) && !dip(geoip: cn) -> %s\n", out)
+				}
+			}
+		case "ai":
+			if st.Routing.AISplit {
+				ag := resolveOut(ov.Outbound, st.Routing.AIGroup)
+				if !emitOverride(ov, ag, "") {
+					fmt.Fprintf(&b, "    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, suffix: cursor.com, geosite: category-ai-!cn) -> %s\n", ag)
+				}
+			}
+		case "media":
+			if st.Routing.MediaSplit {
+				mg := resolveOut(ov.Outbound, st.Routing.MediaGroup)
+				if !emitOverride(ov, mg, "") {
+					fmt.Fprintf(&b, "    domain(geosite: netflix, geosite: disney, geosite: youtube, geosite: spotify, geosite: bahamut) -> %s\n", mg)
+				}
+			}
+		case "china":
+			if st.Routing.ChinaDirect {
+				out := resolveOut(ov.Outbound, "direct")
+				if !emitOverride(ov, out, "dip(geoip: cn) && !dport(53) -> must_direct") {
+					b.WriteString("    dip(geoip: cn) && !dport(53) -> must_direct\n")
+					fmt.Fprintf(&b, "    domain(geosite: cn) -> %s\n", out)
+					fmt.Fprintf(&b, "    domain(geosite: apple-cn) -> %s\n", out)
+					fmt.Fprintf(&b, "    domain(geosite: category-games@cn) -> %s\n", out)
+					fmt.Fprintf(&b, "    domain(geosite: category-ai-cn) -> %s\n", out)
+					fmt.Fprintf(&b, "    domain(geosite: onedrive) -> %s\n", out)
+				}
+			}
+		case "ads":
+			if st.Routing.BlockAds {
+				out := resolveOut(ov.Outbound, "block")
+				if !emitOverride(ov, out, "") {
+					fmt.Fprintf(&b, "    domain(geosite: category-ads-all) -> %s\n", out)
+				}
+			}
+		}
+	}
+	for _, k := range order {
+		emitScenario(k)
+	}
+	for _, k := range defaultOrder {
+		emitScenario(k)
+	}
+	fmt.Fprintf(&b, "    fallback: %s\n", fallback)
+	b.WriteString("}\n")
+
+	return RenderOutput{ConfigDAE: b.String()}
 }
 
 var _ = regexp.Compile

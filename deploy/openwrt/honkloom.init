@@ -7,13 +7,16 @@ USE_PROCD=1
 PROG="/usr/bin/honkloom"
 
 start_service() {
-	mkdir -p /etc/honkloom /etc/honk
+	mkdir -p /etc/honkloom
 	procd_open_instance
 	procd_set_param command "$PROG" \
 		-listen 0.0.0.0:2027 \
 		-data /etc/honkloom \
+		-engine auto \
 		-config /etc/honk/config.dae \
-		-core /usr/bin/honk-core
+		-core /usr/bin/honk-core \
+		-dae-config /etc/dae/config.dae \
+		-dae-core /usr/bin/dae
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1
 	procd_set_param stderr 1

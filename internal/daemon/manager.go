@@ -17,10 +17,11 @@ import (
 	"time"
 
 	"honkloom/internal/compiler"
+	"honkloom/internal/model"
 )
 
 var (
-	PanelVersion      = "v0.1.5"
+	PanelVersion      = "v0.2.0"
 	DefaultUpdateRepo = "kenzok8/HonkLoom"
 )
 
@@ -32,38 +33,47 @@ type LogEntry struct {
 }
 
 type RuntimeStatus struct {
-	Running         bool   `json:"running"`
-	MockMode        bool   `json:"mockMode"`
-	PanelVersion    string `json:"panelVersion"`
-	CoreVersion     string `json:"coreVersion"`
-	Mode            string `json:"mode"` // rule | global | direct
-	UptimeSeconds   int64  `json:"uptimeSeconds"`
-	UploadBps       int64  `json:"uploadBps"`
-	DownloadBps     int64  `json:"downloadBps"`
-	ActiveConns     int    `json:"activeConns"`
-	ConfigPath      string `json:"configPath"`
-	LastAppliedAt   string `json:"lastAppliedAt,omitempty"`
-	RollbackPending bool   `json:"rollbackPending"`
-	RollbackLeftSec int    `json:"rollbackLeftSec,omitempty"`
+	Running          bool     `json:"running"`
+	MockMode         bool     `json:"mockMode"`
+	Engine           string   `json:"engine"`
+	AvailableEngines []string `json:"availableEngines"`
+	PanelVersion     string   `json:"panelVersion"`
+	CoreVersion      string   `json:"coreVersion"`
+	Mode             string   `json:"mode"` // rule | global | direct
+	UptimeSeconds    int64    `json:"uptimeSeconds"`
+	UploadBps        int64    `json:"uploadBps"`
+	DownloadBps      int64    `json:"downloadBps"`
+	ActiveConns      int      `json:"activeConns"`
+	ConfigPath       string   `json:"configPath"`
+	LastAppliedAt    string   `json:"lastAppliedAt,omitempty"`
+	RollbackPending  bool     `json:"rollbackPending"`
+	RollbackLeftSec  int      `json:"rollbackLeftSec,omitempty"`
 }
 
 type Manager struct {
-	mu          sync.Mutex
-	coreBin     string
-	configPath  string
-	assetDir    string
-	mockMode    bool
-	running     bool
-	mode        string
-	startedAt   time.Time
-	lastApplied string
-	cmd         *exec.Cmd
-	childDone   chan struct{}
-	coreLog     chan LogEntry
-	logs        []LogEntry
-	clashListen string
-	clashSecret string
-	traffic     *TrafficRing
+	mu           sync.Mutex
+	engine       string // honk | dae
+	honkBin      string
+	honkConfig   string
+	daeBin       string
+	daeConfig    string
+	coreBin      string
+	configPath   string
+	assetDir     string
+	mockMode     bool
+	running      bool
+	mode         string
+	startedAt    time.Time
+	lastApplied  string
+	cmd          *exec.Cmd
+	childDone    chan struct{}
+	coreLog      chan LogEntry
+	logs         []LogEntry
+	clashListen  string
+	clashSecret  string
+	nativeListen string
+	nativeSecret string
+	traffic      *TrafficRing
 
 	// 60s dead-man's switch rollback guard
 	rollbackTimer  *time.Timer
@@ -71,20 +81,112 @@ type Manager struct {
 	rollbackCancel func()
 }
 
+func DetectAvailableEngines(honkBin, daeBin string, mock bool) []string {
+	if mock || runtime.GOOS != "linux" {
+		return []string{model.EngineHonk, model.EngineDAE}
+	}
+	if strings.TrimSpace(honkBin) == "" {
+		honkBin = "/usr/bin/honk-core"
+	}
+	if strings.TrimSpace(daeBin) == "" {
+		daeBin = "/usr/bin/dae"
+	}
+	var out []string
+	if _, err := exec.LookPath(honkBin); err == nil {
+		out = append(out, model.EngineHonk)
+	}
+	if _, err := exec.LookPath(daeBin); err == nil {
+		out = append(out, model.EngineDAE)
+	}
+	return out
+}
+
+func isProcessRunning(name string) bool {
+	return exec.Command("pidof", name).Run() == nil
+}
+
+func ResolveEngine(preferred, honkBin, daeBin string, mock bool) string {
+	switch model.NormalizeEngine(preferred) {
+	case model.EngineHonk:
+		return model.EngineHonk
+	case model.EngineDAE:
+		return model.EngineDAE
+	}
+	if mock || runtime.GOOS != "linux" {
+		return model.EngineHonk
+	}
+	if strings.TrimSpace(honkBin) == "" {
+		honkBin = "/usr/bin/honk-core"
+	}
+	if strings.TrimSpace(daeBin) == "" {
+		daeBin = "/usr/bin/dae"
+	}
+	_, hasHonk := exec.LookPath(honkBin)
+	_, hasDae := exec.LookPath(daeBin)
+	// Prefer whichever core is currently running on dual-core hosts.
+	honkUp := hasHonk == nil && isProcessRunning("honk-core")
+	daeUp := hasDae == nil && isProcessRunning("dae")
+	if daeUp && !honkUp {
+		return model.EngineDAE
+	}
+	if honkUp && !daeUp {
+		return model.EngineHonk
+	}
+	if hasHonk == nil {
+		return model.EngineHonk
+	}
+	if hasDae == nil {
+		return model.EngineDAE
+	}
+	return model.EngineHonk
+}
+
 func NewManager(coreBin, configPath string, forceMock bool) *Manager {
 	isMock := forceMock || runtime.GOOS != "linux"
-	if strings.TrimSpace(coreBin) == "" {
-		coreBin = "/usr/bin/honk-core"
+	honkBin := "/usr/bin/honk-core"
+	honkCfg := "/etc/honk/config.dae"
+	daeBin := "/usr/bin/dae"
+	daeCfg := "/etc/dae/config.dae"
+
+	initEngine := model.EngineHonk
+	trimmedBin := strings.TrimSpace(coreBin)
+	trimmedCfg := strings.TrimSpace(configPath)
+	if strings.EqualFold(filepath.Base(trimmedBin), "dae") {
+		initEngine = model.EngineDAE
+		daeBin = trimmedBin
+		if trimmedCfg != "" {
+			daeCfg = trimmedCfg
+		}
+	} else {
+		if trimmedBin != "" {
+			honkBin = trimmedBin
+		}
+		if trimmedCfg != "" {
+			honkCfg = trimmedCfg
+		}
+		initEngine = ResolveEngine(model.EngineAuto, honkBin, daeBin, isMock)
 	}
+
+	activeBin, activeCfg := honkBin, honkCfg
+	if initEngine == model.EngineDAE {
+		activeBin, activeCfg = daeBin, daeCfg
+	}
+
 	m := &Manager{
-		coreBin:    coreBin,
-		configPath: configPath,
-		assetDir:   "/usr/share/v2ray",
-		mockMode:   isMock,
-		mode:       "rule",
-		logs:       make([]LogEntry, 0, 200),
-		coreLog:    make(chan LogEntry, 256),
-		traffic:    newTrafficRing(isMock),
+		engine:       initEngine,
+		honkBin:      honkBin,
+		honkConfig:   honkCfg,
+		daeBin:       daeBin,
+		daeConfig:    daeCfg,
+		coreBin:      activeBin,
+		configPath:   activeCfg,
+		assetDir:     "/usr/share/v2ray",
+		mockMode:     isMock,
+		mode:         "rule",
+		nativeListen: "127.0.0.1:9527",
+		logs:         make([]LogEntry, 0, 200),
+		coreLog:      make(chan LogEntry, 256),
+		traffic:      newTrafficRing(isMock),
 	}
 	go func() {
 		for e := range m.coreLog {
@@ -98,9 +200,91 @@ func NewManager(coreBin, configPath string, forceMock bool) *Manager {
 		m.AppendLog("info", "panel", "HonkLoom 已在本地苹果风预览模式启动（默认端口 :2027）")
 		m.AppendLog("info", "core", "mock honk-core v0.1.0-beta.7 eBPF datapath ready")
 	} else {
-		m.AppendLog("info", "panel", fmt.Sprintf("HonkLoom 控制面就绪（核心: %s, 配置: %s）", coreBin, configPath))
+		m.AppendLog("info", "panel", fmt.Sprintf("HonkLoom 控制面就绪（引擎: %s, 核心: %s, 配置: %s）", initEngine, activeBin, activeCfg))
 	}
 	return m
+}
+
+func (m *Manager) SetEnginePaths(honkBin, honkCfg, daeBin, daeCfg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := strings.TrimSpace(honkBin); s != "" {
+		m.honkBin = s
+	}
+	if s := strings.TrimSpace(honkCfg); s != "" {
+		m.honkConfig = s
+	}
+	if s := strings.TrimSpace(daeBin); s != "" {
+		m.daeBin = s
+	}
+	if s := strings.TrimSpace(daeCfg); s != "" {
+		m.daeConfig = s
+	}
+	if m.engine == model.EngineDAE {
+		m.coreBin = m.daeBin
+		m.configPath = m.daeConfig
+	} else {
+		m.coreBin = m.honkBin
+		m.configPath = m.honkConfig
+	}
+}
+
+func (m *Manager) Engine() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.engine
+}
+
+func (m *Manager) CoreBin() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.coreBin
+}
+
+func (m *Manager) Mode() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.mode
+}
+
+// ConfigureEngine switches the active backend engine (honk | dae | auto).
+// If switching on a live system while the previous engine is active, stops the previous engine first to avoid eBPF conflicts.
+func (m *Manager) ConfigureEngine(preferred string) (switched bool) {
+	m.mu.Lock()
+	next := ResolveEngine(preferred, m.honkBin, m.daeBin, m.mockMode)
+	if next == m.engine {
+		m.mu.Unlock()
+		return false
+	}
+	prev := m.engine
+	wasRunning := !m.mockMode && m.coreActiveLocked()
+	if wasRunning {
+		_ = m.runServiceCmdLocked("stop")
+		m.running = false
+	}
+	m.engine = next
+	if next == model.EngineDAE {
+		m.coreBin = m.daeBin
+		m.configPath = m.daeConfig
+	} else {
+		m.coreBin = m.honkBin
+		m.configPath = m.honkConfig
+	}
+	m.traffic = newTrafficRing(m.mockMode)
+	m.appendLogLocked("info", "panel", fmt.Sprintf("代理引擎已切换：%s → %s（核心: %s, 配置: %s）", prev, next, m.coreBin, m.configPath))
+	m.mu.Unlock()
+	return true
+}
+
+func (m *Manager) SetNativeEndpoint(listen, secret string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := strings.TrimSpace(listen); s != "" {
+		m.nativeListen = s
+	} else {
+		m.nativeListen = "127.0.0.1:9527"
+	}
+	m.nativeSecret = strings.TrimSpace(secret)
 }
 
 // SetAssetDir points honk-core at geoip.dat / geosite.dat.
@@ -151,7 +335,7 @@ func (m *Manager) Status() RuntimeStatus {
 	defer m.mu.Unlock()
 
 	if !m.mockMode {
-		m.running = m.coreActive()
+		m.running = m.coreActiveLocked()
 	}
 	var up int64
 	if m.running && !m.startedAt.IsZero() {
@@ -164,6 +348,14 @@ func (m *Manager) Status() RuntimeStatus {
 			downBps = 180_000 + int64(rand.IntN(420_000))
 			upBps = 28_000 + int64(rand.IntN(72_000))
 			conns = 18 + rand.IntN(24)
+		} else if m.traffic != nil {
+			m.traffic.mu.Lock()
+			conns = m.traffic.activeConns
+			if n := len(m.traffic.samples); n > 0 {
+				downBps = m.traffic.samples[n-1].Down
+				upBps = m.traffic.samples[n-1].Up
+			}
+			m.traffic.mu.Unlock()
 		}
 	}
 	left := 0
@@ -173,9 +365,12 @@ func (m *Manager) Status() RuntimeStatus {
 	}
 
 	coreVer := "honk-core v0.1.0-beta.7"
+	if m.engine == model.EngineDAE {
+		coreVer = "dae version 2026.11.28"
+	}
 	if !m.mockMode {
 		if out, err := exec.Command(m.coreBin, "--version").CombinedOutput(); err == nil {
-			if s := strings.TrimSpace(string(out)); s != "" {
+			if s := firstLine(string(out)); s != "" {
 				coreVer = s
 			}
 		} else {
@@ -184,20 +379,53 @@ func (m *Manager) Status() RuntimeStatus {
 	}
 
 	return RuntimeStatus{
-		Running:         m.running,
-		MockMode:        m.mockMode,
-		PanelVersion:    PanelVersion,
-		CoreVersion:     coreVer,
-		Mode:            m.mode,
-		UptimeSeconds:   up,
-		UploadBps:       upBps,
-		DownloadBps:     downBps,
-		ActiveConns:     conns,
-		ConfigPath:      m.configPath,
-		LastAppliedAt:   m.lastApplied,
-		RollbackPending: pending,
-		RollbackLeftSec: left,
+		Running:          m.running,
+		MockMode:         m.mockMode,
+		Engine:           m.engine,
+		AvailableEngines: DetectAvailableEngines(m.honkBin, m.daeBin, m.mockMode),
+		PanelVersion:     PanelVersion,
+		CoreVersion:      coreVer,
+		Mode:             m.mode,
+		UptimeSeconds:    up,
+		UploadBps:        upBps,
+		DownloadBps:      downBps,
+		ActiveConns:      conns,
+		ConfigPath:       m.configPath,
+		LastAppliedAt:    m.lastApplied,
+		RollbackPending:  pending,
+		RollbackLeftSec:  left,
 	}
+}
+
+func firstLine(s string) string {
+	for _, ln := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func (m *Manager) validateConfigCmd(cfgPath string) *exec.Cmd {
+	var cmd *exec.Cmd
+	if m.engine == model.EngineDAE {
+		cmd = exec.Command(m.coreBin, "validate", "-c", cfgPath)
+	} else {
+		cmd = exec.Command(m.coreBin, "config", "validate", "--config", cfgPath)
+	}
+	asset := m.assetDir
+	if strings.TrimSpace(asset) == "" {
+		asset = "/usr/share/v2ray"
+	}
+	cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET="+asset)
+	return cmd
+}
+
+func (m *Manager) coreDisplayName() string {
+	if m.engine == model.EngineDAE {
+		return "dae"
+	}
+	return "honk-core"
 }
 
 func (m *Manager) ValidateOnly(out compiler.RenderOutput) error {
@@ -205,45 +433,64 @@ func (m *Manager) ValidateOnly(out compiler.RenderOutput) error {
 		m.AppendLog("info", "validator", "预览模式：config.dae 语法校验通过（未改写文件）")
 		return nil
 	}
-	dir := filepath.Dir(m.configPath)
+	m.mu.Lock()
+	cfgPath := m.configPath
+	coreBin := m.coreBin
+	name := m.coreDisplayName()
+	m.mu.Unlock()
+
+	dir := filepath.Dir(cfgPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmpCfg := m.configPath + ".honkloom.check.dae"
+	tmpCfg := cfgPath + ".honkloom.check.dae"
 	if err := os.WriteFile(tmpCfg, []byte(out.ConfigDAE), 0o600); err != nil {
 		return err
 	}
 	defer os.Remove(tmpCfg)
-	if _, err := exec.LookPath(m.coreBin); err == nil {
-		cmd := exec.Command(m.coreBin, "config", "validate", "--config", tmpCfg)
-		cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET=/usr/share/v2ray")
+	if _, err := exec.LookPath(coreBin); err == nil {
+		cmd := m.validateConfigCmd(tmpCfg)
 		if raw, err := cmd.CombinedOutput(); err != nil {
 			m.AppendLog("error", "validator", "配置校验失败: "+strings.TrimSpace(string(raw)))
-			return fmt.Errorf("honk-core 语法校验失败: %s", strings.TrimSpace(string(raw)))
+			return fmt.Errorf("%s 语法校验失败: %s", name, strings.TrimSpace(string(raw)))
 		}
 	}
-	m.AppendLog("info", "validator", "honk-core 配置语法校验通过")
+	m.AppendLog("info", "validator", name+" 配置语法校验通过")
 	return nil
 }
 
 func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
-	dir := filepath.Dir(m.configPath)
+	m.mu.Lock()
+	cfgPath := m.configPath
+	coreBin := m.coreBin
+	engine := m.engine
+	name := m.coreDisplayName()
+	m.mu.Unlock()
+
+	dir := filepath.Dir(cfgPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmpCfg := m.configPath + ".honkloom.tmp.dae"
-	secretsPath := filepath.Join(dir, "secrets.dae")
-	oldSecrets, oldErr := os.ReadFile(secretsPath)
-	restoreSecrets := func() {
-		if oldErr == nil {
-			_ = os.WriteFile(secretsPath, oldSecrets, 0o600)
-		} else {
-			_ = os.Remove(secretsPath)
+	tmpCfg := cfgPath + ".honkloom.tmp.dae"
+
+	var restoreSecrets func()
+	if engine != model.EngineDAE {
+		secretsPath := filepath.Join(dir, "secrets.dae")
+		oldSecrets, oldErr := os.ReadFile(secretsPath)
+		restoreSecrets = func() {
+			if oldErr == nil {
+				_ = os.WriteFile(secretsPath, oldSecrets, 0o600)
+			} else {
+				_ = os.Remove(secretsPath)
+			}
 		}
+		if err := os.WriteFile(secretsPath, []byte(out.SecretsDAE), 0o600); err != nil {
+			return err
+		}
+	} else {
+		restoreSecrets = func() {}
 	}
-	if err := os.WriteFile(secretsPath, []byte(out.SecretsDAE), 0o600); err != nil {
-		return err
-	}
+
 	if err := os.WriteFile(tmpCfg, []byte(out.ConfigDAE), 0o600); err != nil {
 		restoreSecrets()
 		return err
@@ -251,27 +498,25 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 	defer os.Remove(tmpCfg)
 
 	if !m.mockMode {
-		if _, err := exec.LookPath(m.coreBin); err == nil {
-			cmd := exec.Command(m.coreBin, "config", "validate", "--config", tmpCfg)
-			cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET="+m.assetDir)
+		if _, err := exec.LookPath(coreBin); err == nil {
+			cmd := m.validateConfigCmd(tmpCfg)
 			if raw, err := cmd.CombinedOutput(); err != nil {
-				// The live config.dae still includes secrets.dae; keep them paired.
 				restoreSecrets()
 				m.AppendLog("error", "compiler", "配置校验失败: "+strings.TrimSpace(string(raw)))
-				return fmt.Errorf("honk-core 语法校验失败: %s", strings.TrimSpace(string(raw)))
+				return fmt.Errorf("%s 语法校验失败: %s", name, strings.TrimSpace(string(raw)))
 			}
 		}
 	}
 
-	if err := os.Rename(tmpCfg, m.configPath); err != nil {
+	if err := os.Rename(tmpCfg, cfgPath); err != nil {
 		restoreSecrets()
 		return err
 	}
-	_ = os.Chmod(m.configPath, 0o600)
+	_ = os.Chmod(cfgPath, 0o600)
 	m.mu.Lock()
 	m.lastApplied = time.Now().Format(time.RFC3339)
 	m.mu.Unlock()
-	m.AppendLog("info", "compiler", "配置校验通过并已原子写入 "+m.configPath)
+	m.AppendLog("info", "compiler", "配置校验通过并已原子写入 "+cfgPath)
 	return nil
 }
 
@@ -281,10 +526,10 @@ func (m *Manager) Start() error {
 	if m.mockMode {
 		m.running = true
 		m.startedAt = time.Now()
-		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：honk-core 已启动"})
+		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：" + m.coreDisplayName() + " 已启动"})
 		return nil
 	}
-	if err := m.runServiceCmd("start"); err != nil {
+	if err := m.runServiceCmdLocked("start"); err != nil {
 		return err
 	}
 	m.running = true
@@ -297,10 +542,10 @@ func (m *Manager) Stop() error {
 	defer m.mu.Unlock()
 	if m.mockMode {
 		m.running = false
-		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：honk-core 已停止"})
+		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：" + m.coreDisplayName() + " 已停止"})
 		return nil
 	}
-	if err := m.runServiceCmd("stop"); err != nil {
+	if err := m.runServiceCmdLocked("stop"); err != nil {
 		return err
 	}
 	m.running = false
@@ -314,7 +559,53 @@ func (m *Manager) Restart() error {
 	return m.Start()
 }
 
-func (m *Manager) runServiceCmd(action string) error {
+// Reload hot-reloads the running core when supported, falling back to Restart or Start.
+func (m *Manager) Reload() error {
+	m.mu.Lock()
+	if m.mockMode {
+		m.running = true
+		m.appendLogLocked("info", "core", "模拟模式："+m.coreDisplayName()+" 已热重载")
+		m.mu.Unlock()
+		return nil
+	}
+	active := m.coreActiveLocked()
+	engine := m.engine
+	coreBin := m.coreBin
+	m.mu.Unlock()
+
+	if !active {
+		return m.Start()
+	}
+	if engine == model.EngineDAE {
+		if _, err := os.Stat("/etc/init.d/dae"); err == nil {
+			if out, err := exec.Command("/etc/init.d/dae", "hot_reload").CombinedOutput(); err == nil {
+				m.AppendLog("info", "core", "dae 已无断流热重载")
+				return nil
+			} else {
+				m.AppendLog("warn", "core", "dae hot_reload 回退为重启: "+strings.TrimSpace(string(out)))
+			}
+		} else if pidOut, err := exec.Command("pidof", "dae").Output(); err == nil {
+			fields := strings.Fields(string(pidOut))
+			if len(fields) > 0 {
+				if err := exec.Command(coreBin, "reload", fields[0]).Run(); err == nil {
+					m.AppendLog("info", "core", "dae 已无断流热重载")
+					return nil
+				}
+			}
+		}
+		return m.Restart()
+	}
+	if err := exec.Command(coreBin, "reload").Run(); err == nil {
+		m.AppendLog("info", "core", "honk-core 已热重载")
+		return nil
+	}
+	return m.Restart()
+}
+
+func (m *Manager) runServiceCmdLocked(action string) error {
+	if m.engine == model.EngineDAE {
+		return m.runDaeServiceCmdLocked(action)
+	}
 	if _, err := os.Stat("/etc/init.d/honk"); err == nil {
 		if action == "start" {
 			setOpenWrtHonkUCI(true)
@@ -333,14 +624,14 @@ func (m *Manager) runServiceCmd(action string) error {
 		if action == "start" {
 			deadline := time.Now().Add(6 * time.Second)
 			for time.Now().Before(deadline) {
-				if m.coreActive() {
+				if m.coreActiveLocked() {
 					m.appendLogLocked("info", "core", "honk-core 服务已启动")
 					return nil
 				}
 				time.Sleep(250 * time.Millisecond)
 			}
 			setOpenWrtHonkUCI(false)
-			hint := readRecentHonkSyslog()
+			hint := readRecentSyslog("honk")
 			if hint != "" {
 				m.appendLogLocked("error", "core", "honk-core 启动失败: "+hint)
 				return fmt.Errorf("honk-core 未能启动：%s", hint)
@@ -351,14 +642,14 @@ func (m *Manager) runServiceCmd(action string) error {
 		if action == "stop" {
 			setOpenWrtHonkUCI(false)
 			deadline := time.Now().Add(3 * time.Second)
-			for time.Now().Before(deadline) && m.coreActive() {
+			for time.Now().Before(deadline) && m.coreActiveLocked() {
 				time.Sleep(200 * time.Millisecond)
 			}
 			m.appendLogLocked("info", "core", "honk-core 服务已停止")
 		}
 		return nil
 	}
-	if hasSystemdUnit() {
+	if hasSystemdUnit("honk.service") {
 		if out, err := exec.Command("systemctl", action, "honk").CombinedOutput(); err != nil {
 			return fmt.Errorf("systemctl %s honk failed: %s", action, strings.TrimSpace(string(out)))
 		}
@@ -366,9 +657,61 @@ func (m *Manager) runServiceCmd(action string) error {
 	}
 	// No service manager (containers, bare hosts): supervise honk-core ourselves.
 	if action == "start" {
-		return m.startChild()
+		return m.startChildLocked()
 	}
-	m.stopChild()
+	m.stopChildLocked()
+	return nil
+}
+
+func (m *Manager) runDaeServiceCmdLocked(action string) error {
+	if _, err := os.Stat("/etc/init.d/dae"); err == nil {
+		if action == "start" {
+			setOpenWrtDaeUCI(true, m.configPath)
+		}
+		if out, err := exec.Command("/etc/init.d/dae", action).CombinedOutput(); err != nil {
+			if action == "start" {
+				setOpenWrtDaeUCI(false, m.configPath)
+			}
+			return fmt.Errorf("init.d dae %s failed: %s", action, strings.TrimSpace(string(out)))
+		}
+		if action == "start" {
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) {
+				if m.coreActiveLocked() {
+					m.appendLogLocked("info", "core", "dae 服务已启动")
+					return nil
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			setOpenWrtDaeUCI(false, m.configPath)
+			hint := readRecentSyslog("dae")
+			if hint != "" {
+				m.appendLogLocked("error", "core", "dae 启动失败: "+hint)
+				return fmt.Errorf("dae 未能启动：%s", hint)
+			}
+			m.appendLogLocked("error", "core", "dae 启动超时，进程未运行")
+			return fmt.Errorf("dae 未能启动，请检查系统日志或配置")
+		}
+		if action == "stop" {
+			setOpenWrtDaeUCI(false, m.configPath)
+			deadline := time.Now().Add(4 * time.Second)
+			for time.Now().Before(deadline) && m.coreActiveLocked() {
+				time.Sleep(200 * time.Millisecond)
+			}
+			m.appendLogLocked("info", "core", "dae 服务已停止")
+		}
+		return nil
+	}
+	if hasSystemdUnit("dae.service") {
+		if out, err := exec.Command("systemctl", action, "dae").CombinedOutput(); err != nil {
+			return fmt.Errorf("systemctl %s dae failed: %s", action, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if action == "start" {
+		return m.startChildLocked()
+	}
+	m.stopChildLocked()
 	return nil
 }
 
@@ -383,6 +726,21 @@ func setOpenWrtHonkUCI(enabled bool) {
 	}
 	_ = exec.Command("uci", "-q", "set", "honk.main.enabled="+val).Run()
 	_ = exec.Command("uci", "-q", "commit", "honk").Run()
+}
+
+func setOpenWrtDaeUCI(enabled bool, configPath string) {
+	if _, err := exec.LookPath("uci"); err != nil {
+		return
+	}
+	val := "0"
+	if enabled {
+		val = "1"
+	}
+	_ = exec.Command("uci", "-q", "set", "dae.config.enabled="+val).Run()
+	if strings.TrimSpace(configPath) != "" {
+		_ = exec.Command("uci", "-q", "set", "dae.config.config_file="+configPath).Run()
+	}
+	_ = exec.Command("uci", "-q", "commit", "dae").Run()
 }
 
 func runOpenWrtPreflight() error {
@@ -400,7 +758,7 @@ func runOpenWrtPreflight() error {
 	return nil
 }
 
-func readRecentHonkSyslog() string {
+func readRecentSyslog(keyword string) string {
 	if _, err := exec.LookPath("logread"); err != nil {
 		return ""
 	}
@@ -411,34 +769,49 @@ func readRecentHonkSyslog() string {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		low := strings.ToLower(lines[i])
-		if strings.Contains(low, "honk") && (strings.Contains(low, "err") || strings.Contains(low, "fail") || strings.Contains(low, "refus")) {
+		if strings.Contains(low, keyword) && (strings.Contains(low, "err") || strings.Contains(low, "fail") || strings.Contains(low, "refus")) {
 			return strings.TrimSpace(lines[i])
 		}
 	}
 	return ""
 }
 
-func hasSystemdUnit() bool {
+func hasSystemdUnit(unitFile string) bool {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return false
 	}
 	for _, dir := range []string{"/etc/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"} {
-		if _, err := os.Stat(filepath.Join(dir, "honk.service")); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, unitFile)); err == nil {
 			return true
 		}
 	}
 	return false
 }
 
-// coreActive reports the real core state; caller holds m.mu.
-func (m *Manager) coreActive() bool {
+// coreActiveLocked reports the real core state; caller holds m.mu.
+func (m *Manager) coreActiveLocked() bool {
+	if m.engine == model.EngineDAE {
+		if _, err := os.Stat("/etc/init.d/dae"); err == nil {
+			return exec.Command("/etc/init.d/dae", "running").Run() == nil
+		}
+		if hasSystemdUnit("dae.service") {
+			return exec.Command("systemctl", "is-active", "--quiet", "dae").Run() == nil
+		}
+		return m.cmd != nil
+	}
 	if _, err := os.Stat("/etc/init.d/honk"); err == nil {
 		return exec.Command("/etc/init.d/honk", "running").Run() == nil
 	}
-	if hasSystemdUnit() {
+	if hasSystemdUnit("honk.service") {
 		return exec.Command("systemctl", "is-active", "--quiet", "honk").Run() == nil
 	}
 	return m.cmd != nil
+}
+
+func (m *Manager) coreActive() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.coreActiveLocked()
 }
 
 type logWriter struct {
@@ -447,7 +820,7 @@ type logWriter struct {
 	buffer []byte
 }
 
-// Write never takes m.mu: stopChild waits for exit while holding it.
+// Write never takes m.mu: stopChildLocked waits for exit while holding it.
 func (w *logWriter) Write(p []byte) (int, error) {
 	w.buffer = append(w.buffer, p...)
 	for {
@@ -466,17 +839,23 @@ func (w *logWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// startChild runs honk-core directly; caller holds m.mu.
-func (m *Manager) startChild() error {
+// startChildLocked runs the core binary directly; caller holds m.mu.
+func (m *Manager) startChildLocked() error {
 	if m.cmd != nil {
 		return nil
 	}
-	cmd := exec.Command(m.coreBin, "--config", m.configPath, "--disable-timestamp")
+	var cmd *exec.Cmd
+	if m.engine == model.EngineDAE {
+		cmd = exec.Command(m.coreBin, "run", "--config", m.configPath, "--disable-timestamp")
+	} else {
+		cmd = exec.Command(m.coreBin, "--config", m.configPath, "--disable-timestamp")
+	}
 	cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET="+m.assetDir)
 	cmd.Stdout = &logWriter{m: m, level: "info"}
 	cmd.Stderr = &logWriter{m: m, level: "warn"}
+	name := m.coreDisplayName()
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动 honk-core 失败: %w", err)
+		return fmt.Errorf("启动 %s 失败: %w", name, err)
 	}
 	done := make(chan struct{})
 	m.cmd = cmd
@@ -492,14 +871,14 @@ func (m *Manager) startChild() error {
 		}
 		m.mu.Unlock()
 		if err != nil {
-			m.AppendLog("warn", "core", "honk-core 已退出: "+err.Error())
+			m.AppendLog("warn", "core", name+" 已退出: "+err.Error())
 		}
 	}()
 	return nil
 }
 
-// stopChild terminates the supervised core; caller holds m.mu.
-func (m *Manager) stopChild() {
+// stopChildLocked terminates the supervised core; caller holds m.mu.
+func (m *Manager) stopChildLocked() {
 	cmd, done := m.cmd, m.childDone
 	if cmd == nil || cmd.Process == nil {
 		return
@@ -515,7 +894,8 @@ func (m *Manager) stopChild() {
 	}
 }
 
-// SwitchMode changes runtime routing mode (rule / global / direct) via Clash API without restarting core.
+// SwitchMode changes runtime routing mode (rule / global / direct).
+// For Honk, switches via Clash API; for dae, caller re-renders and reloads.
 func (m *Manager) SwitchMode(mode string) error {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode != "rule" && mode != "global" && mode != "direct" {
@@ -524,11 +904,12 @@ func (m *Manager) SwitchMode(mode string) error {
 	m.mu.Lock()
 	m.mode = mode
 	mock := m.mockMode
+	engine := m.engine
 	listen := m.clashListen
 	secret := m.clashSecret
 	m.mu.Unlock()
-	m.AppendLog("info", "runtime", "已无感切换代理模式为 "+strings.ToUpper(mode))
-	if mock || listen == "" {
+	m.AppendLog("info", "runtime", "已切换代理模式为 "+strings.ToUpper(mode))
+	if mock || engine == model.EngineDAE || listen == "" {
 		return nil
 	}
 	payload, _ := json.Marshal(map[string]string{"mode": mode})
@@ -546,14 +927,16 @@ func (m *Manager) SwitchMode(mode string) error {
 }
 
 // SelectProxy hot-switches a selector group's active node via Honk's Clash API without dropping connections.
+// For dae, caller re-renders and hot-reloads via Reload().
 func (m *Manager) SelectProxy(groupName, nodeName string) error {
 	m.mu.Lock()
 	mock := m.mockMode
+	engine := m.engine
 	listen := m.clashListen
 	secret := m.clashSecret
 	m.mu.Unlock()
-	m.AppendLog("info", "runtime", fmt.Sprintf("策略组 [%s] 无感切换出口 → %s", groupName, nodeName))
-	if mock || listen == "" {
+	m.AppendLog("info", "runtime", fmt.Sprintf("策略组 [%s] 切换出口 → %s", groupName, nodeName))
+	if mock || engine == model.EngineDAE || listen == "" {
 		return nil
 	}
 	payload, _ := json.Marshal(map[string]string{"name": nodeName})

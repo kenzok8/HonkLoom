@@ -53,8 +53,18 @@ func NewServer(statePath, coreBin string, panelPort int, mockMode bool, mgr *dae
 	if err := s.loadOrInit(); err != nil {
 		return nil, err
 	}
+	s.mgr.ConfigureEngine(s.state.Global.Engine)
 	s.mgr.SetClashEndpoint(s.state.Global.ClashAPIListen, s.state.Global.ClashAPISecret)
+	s.mgr.SetNativeEndpoint(s.state.Global.NativeAPIListen, s.state.Global.ClashAPISecret)
 	return s, nil
+}
+
+func (s *Server) renderForCurrentEngine(st model.AppState) compiler.RenderOutput {
+	return compiler.RenderWithOptions(st, compiler.RenderOptions{
+		Engine:    s.mgr.Engine(),
+		PanelPort: s.panelPort,
+		Mode:      s.mgr.Mode(),
+	})
 }
 
 func (s *Server) loadOrInit() error {
@@ -164,6 +174,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/runtime/select", s.requireAuth(s.handleSelectProxy))
 
 	mux.HandleFunc("/api/v1/subs/import", s.requireAuth(s.handleSubImport))
+	mux.HandleFunc("/api/v1/subs/update", s.requireAuth(s.handleSubUpdate))
 	mux.HandleFunc("/api/v1/subs/refresh", s.requireAuth(s.handleSubRefresh))
 	mux.HandleFunc("/api/v1/nodes/region", s.requireAuth(s.handleUpdateNodeRegion))
 	mux.HandleFunc("/api/v1/probe/nodes", s.requireAuth(s.handleProbeNodes))
@@ -175,6 +186,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/geodata/status", s.requireAuth(s.handleGeoStatus))
 	mux.HandleFunc("/api/v1/geodata/update", s.requireAuth(s.handleGeoUpdate))
 	mux.HandleFunc("/api/v1/updates/check", s.requireAuth(s.handleUpdatesCheck))
+	mux.HandleFunc("/api/v1/updates/upgrade", s.requireAuth(s.handleUpdatesUpgrade))
 	mux.HandleFunc("/api/v1/traffic", s.requireAuth(s.handleTraffic))
 	mux.HandleFunc("/api/v1/config/validate", s.requireAuth(s.handleConfigValidate))
 	mux.HandleFunc("/api/v1/config/import", s.requireAuth(s.handleConfigImport))
@@ -339,7 +351,11 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	st := s.sanitizedStateLocked()
 	s.mu.RUnlock()
-	active := compiler.EnabledNodes(st)
+	if model.NormalizeEngine(st.Global.Engine) == model.EngineAuto {
+		s.mgr.ConfigureEngine(model.EngineAuto)
+	}
+	eng := s.mgr.Engine()
+	active := compiler.EnabledNodesForEngine(st, eng)
 	groupMatches := map[string][]model.Node{}
 	for _, g := range st.Groups {
 		groupMatches[g.ID] = compiler.MatchNodes(g, active)
@@ -347,7 +363,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"state":        st,
 		"runtime":      s.mgr.Status(),
-		"doctor":       daemon.RunDoctor(s.mockMode, s.coreBin),
+		"doctor":       daemon.RunDoctorForEngine(s.mockMode, eng, s.mgr.CoreBin()),
 		"groupMatches": groupMatches,
 	})
 }
@@ -373,6 +389,7 @@ func (s *Server) handleSaveState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Preserve auth hash & snapshots server-side.
+	incoming.Global.Engine = model.NormalizeEngine(incoming.Global.Engine)
 	incoming.Auth.PasswordHash = s.state.Auth.PasswordHash
 	incoming.Auth.Enabled = s.state.Auth.Enabled
 	incoming.Auth.Username = s.state.Auth.Username
@@ -383,8 +400,16 @@ func (s *Server) handleSaveState(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.mgr.ConfigureEngine(s.state.Global.Engine)
 	s.mgr.SetClashEndpoint(s.state.Global.ClashAPIListen, s.state.Global.ClashAPISecret)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": s.sanitizedStateLocked()})
+	s.mgr.SetNativeEndpoint(s.state.Global.NativeAPIListen, s.state.Global.ClashAPISecret)
+	eng := s.mgr.Engine()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"state":   s.sanitizedStateLocked(),
+		"runtime": s.mgr.Status(),
+		"doctor":  daemon.RunDoctorForEngine(s.mockMode, eng, s.mgr.CoreBin()),
+	})
 }
 
 func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
@@ -399,27 +424,33 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
 
 	s.mu.Lock()
-	prevOut := compiler.Render(s.state, s.panelPort)
+	eng := s.mgr.Engine()
+	prevOut := s.renderForCurrentEngine(s.state)
 	out := prevOut
 	snap := model.Snapshot{
 		ID:        fmt.Sprintf("snap-%d", time.Now().Unix()),
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		Reason:    strings.TrimSpace(req.Reason),
 		ConfigDAE: out.ConfigDAE,
-		NodeCount: len(compiler.EnabledNodes(s.state)),
+		NodeCount: len(compiler.EnabledNodesForEngine(s.state, eng)),
 	}
 	if snap.Reason == "" {
 		snap.Reason = "保存并应用"
 	}
 	s.mu.Unlock()
 
+	wasRunning := s.mgr.Status().Running
 	if err := s.mgr.ValidateAndWrite(out); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := s.mgr.Restart(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+	if wasRunning {
+		if err := s.mgr.Restart(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	} else {
+		s.mgr.AppendLog("info", "compiler", "配置已校验并写入，核心当前为暂停状态，未自动启动")
 	}
 
 	s.mu.Lock()
@@ -437,13 +468,13 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	stCopy := s.sanitizedStateLocked()
 	s.mu.Unlock()
 
-	if req.GuardSeconds > 0 && prevSnap != nil {
+	if wasRunning && req.GuardSeconds > 0 && prevSnap != nil {
 		s.mgr.ArmRollback(req.GuardSeconds, func() {
 			_ = s.mgr.ValidateAndWrite(compiler.RenderOutput{ConfigDAE: prevSnap.ConfigDAE, SecretsDAE: prevOut.SecretsDAE})
 			_ = s.mgr.Restart()
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stCopy, "runtime": s.mgr.Status()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarted": wasRunning, "state": stCopy, "runtime": s.mgr.Status()})
 }
 
 func (s *Server) handleConfirmRollback(w http.ResponseWriter, r *http.Request) {
@@ -453,7 +484,7 @@ func (s *Server) handleConfirmRollback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePreviewDAE(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	out := compiler.Render(s.state, s.panelPort)
+	out := s.renderForCurrentEngine(s.state)
 	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{"configDae": out.ConfigDAE, "secretsDae": out.SecretsDAE})
 }
@@ -489,9 +520,25 @@ func (s *Server) handleSwitchMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	prevMode := s.mgr.Mode()
 	if err := s.mgr.SwitchMode(req.Mode); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
+	}
+	if s.mgr.Engine() == model.EngineDAE && !s.mockMode && s.mgr.Status().Running {
+		s.mu.RLock()
+		out := s.renderForCurrentEngine(s.state)
+		s.mu.RUnlock()
+		if err := s.mgr.ValidateAndWrite(out); err != nil {
+			_ = s.mgr.SwitchMode(prevMode)
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := s.mgr.Reload(); err != nil {
+			_ = s.mgr.SwitchMode(prevMode)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "runtime": s.mgr.Status()})
 }
@@ -524,6 +571,19 @@ func (s *Server) handleSelectProxy(w http.ResponseWriter, r *http.Request) {
 
 	if gName != "" && req.NodeName != "" {
 		_ = s.mgr.SelectProxy(gName, req.NodeName)
+		if s.mgr.Engine() == model.EngineDAE && !s.mockMode && s.mgr.Status().Running {
+			s.mu.RLock()
+			out := s.renderForCurrentEngine(s.state)
+			s.mu.RUnlock()
+			if err := s.mgr.ValidateAndWrite(out); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			if err := s.mgr.Reload(); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stCopy})
 }
@@ -610,6 +670,69 @@ func (s *Server) handleSubImport(w http.ResponseWriter, r *http.Request) {
 		"skippedInfo": res.SkippedInfo, "skippedUnsupported": res.SkippedUnsupported,
 		"state": stCopy,
 	})
+}
+
+func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		URL       string `json:"url"`
+		UserAgent string `json:"userAgent"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	rawURL := strings.TrimSpace(req.URL)
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "订阅链接必须以 http:// 或 https:// 开头"})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "airport"
+	}
+	ua := strings.TrimSpace(req.UserAgent)
+	if ua == "" {
+		ua = "clash.meta"
+	}
+
+	s.mu.Lock()
+	found := false
+	for i := range s.state.Subscriptions {
+		if s.state.Subscriptions[i].ID == req.ID {
+			s.state.Subscriptions[i].Name = name
+			s.state.Subscriptions[i].Tag = name
+			s.state.Subscriptions[i].URL = rawURL
+			s.state.Subscriptions[i].UserAgent = ua
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "订阅不存在"})
+		return
+	}
+	for i := range s.state.Nodes {
+		if s.state.Nodes[i].SubID == req.ID {
+			s.state.Nodes[i].SubTag = name
+		}
+	}
+	s.bumpRevisionLocked()
+	if err := s.persistLocked(); err != nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	stCopy := s.sanitizedStateLocked()
+	s.mu.Unlock()
+	s.mgr.AppendLog("info", "sub", fmt.Sprintf("已修改订阅 [%s]（UA: %s）", name, ua))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": stCopy})
 }
 
 func (s *Server) handleSubRefresh(w http.ResponseWriter, r *http.Request) {
@@ -810,7 +933,7 @@ func (s *Server) handleProbeConnectivity(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, daemon.RunDoctor(s.mockMode, s.coreBin))
+	writeJSON(w, http.StatusOK, daemon.RunDoctorForEngine(s.mockMode, s.mgr.Engine(), s.mgr.CoreBin()))
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
@@ -834,19 +957,22 @@ func (s *Server) handleSnapshotRestore(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	secrets := compiler.Render(s.state, s.panelPort).SecretsDAE
+	secrets := s.renderForCurrentEngine(s.state).SecretsDAE
 	s.mu.RUnlock()
 	if target == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "快照不存在"})
 		return
 	}
+	wasRunning := s.mgr.Status().Running
 	if err := s.mgr.ValidateAndWrite(compiler.RenderOutput{ConfigDAE: target.ConfigDAE, SecretsDAE: secrets}); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	_ = s.mgr.Restart()
+	if wasRunning {
+		_ = s.mgr.Restart()
+	}
 	s.mgr.AppendLog("info", "snapshot", "已恢复快照 "+target.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "runtime": s.mgr.Status()})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarted": wasRunning, "runtime": s.mgr.Status()})
 }
 
 func (s *Server) handleGeoStatus(w http.ResponseWriter, r *http.Request) {
@@ -886,9 +1012,33 @@ func (s *Server) handleGeoUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdatesCheck(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	refresh := r.URL.Query().Get("refresh") == "1"
+	timeout := 15 * time.Second
+	if refresh {
+		timeout = 75 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	writeJSON(w, http.StatusOK, s.mgr.CheckUpdates(ctx))
+	writeJSON(w, http.StatusOK, s.mgr.CheckUpdatesWithRefresh(ctx, refresh))
+}
+
+func (s *Server) handleUpdatesUpgrade(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		Target string `json:"target"` // panel | honk | dae
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	defer cancel()
+	res, err := s.mgr.UpgradeComponent(ctx, req.Target)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
@@ -898,7 +1048,7 @@ func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleConfigValidate(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	out := compiler.Render(s.state, s.panelPort)
+	out := s.renderForCurrentEngine(s.state)
 	s.mu.RUnlock()
 	if err := s.mgr.ValidateOnly(out); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error(), "configDae": out.ConfigDAE})

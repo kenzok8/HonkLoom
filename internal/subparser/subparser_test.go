@@ -100,3 +100,107 @@ vless://22222222-2222-2222-2222-222222222222@1.1.1.1:443?encryption=none&sni=a.c
 		t.Fatalf("expected 2 unique nodes after canonical dedup, got %d", len(res.Nodes))
 	}
 }
+
+func TestParseClashYAMLBlockNestedListsAndTransportOpts(t *testing.T) {
+	yamlText := "\xef\xbb\xbf" + `
+proxies:
+  - name: "🇭🇰 香港 WS 01"
+    type: vmess
+    server: relay.example.com
+    port: 443
+    uuid: "11111111-1111-1111-1111-111111111111"
+    alterId: 0
+    cipher: auto
+    tls: true
+    network: ws
+    ws-opts:
+      path: /hk01
+      headers:
+        Host: hk01.cdn.example.com
+  - name: "🇸🇬 新加坡 WS 02"
+    type: vmess
+    server: relay.example.com
+    port: 443
+    uuid: "11111111-1111-1111-1111-111111111111"
+    alterId: 0
+    cipher: auto
+    tls: true
+    network: ws
+    ws-opts:
+      path: /sg02
+      headers:
+        Host: sg02.cdn.example.com
+  - name: "🇯🇵 日本 AnyTLS"
+    type: anytls
+    server: jp.example.com
+    port: 443
+    alpn:
+      - h2
+      - http/1.1
+    sni: jp.sni.example.com
+    password: secret-jp-password
+    skip-cert-verify: true
+  - name: "🇺🇸 美国 Reality"
+    type: vless
+    server: us.example.com
+    port: 443
+    uuid: "22222222-2222-2222-2222-222222222222"
+    tls: true
+    servername: www.microsoft.com
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: pubkey123
+      short-id: abcd1234
+  - name: "🇩🇪 德国 SS"
+    type: shadowsocks
+    server: de.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: sspw
+    plugin: obfs
+    plugin-opts:
+      mode: http
+      host: de.obfs.example.com
+  - {name: "🇹🇼 台湾 Flow WS", type: trojan, server: relay.example.com, port: 443, password: "tpw", sni: "tw.example.com", network: ws, ws-opts: {path: "/tw", headers: {Host: "tw.cdn.example.com"}}} # inline comment
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies:
+      - "🇭🇰 香港 WS 01"
+`
+	res := ParsePayload(yamlText, "sub-clash", "clash")
+	if len(res.Nodes) != 6 {
+		t.Fatalf("expected all 6 clash YAML nodes preserved, got %d (skippedInfo=%d, skippedUnsupported=%d): %+v",
+			len(res.Nodes), res.SkippedInfo, res.SkippedUnsupported, res.Nodes)
+	}
+	if res.Nodes[2].Protocol != "anytls" || !containsAll(res.Nodes[2].URI, "sni=jp.sni.example.com", "alpn=h2%2Chttp%2F1.1", "insecure=1") {
+		t.Fatalf("unexpected anytls URI after nested alpn list: %s", res.Nodes[2].URI)
+	}
+	if res.Nodes[3].Protocol != "vless" || !containsAll(res.Nodes[3].URI, "security=reality", "pbk=pubkey123", "sid=abcd1234", "fp=chrome") {
+		t.Fatalf("unexpected vless reality URI: %s", res.Nodes[3].URI)
+	}
+	if res.Nodes[4].Protocol != "ss" || !containsAll(res.Nodes[4].URI, "plugin=obfs") {
+		t.Fatalf("unexpected shadowsocks URI: %s", res.Nodes[4].URI)
+	}
+	if res.Nodes[5].Protocol != "trojan" || !containsAll(res.Nodes[5].URI, "type=ws", "path=%2Ftw", "host=tw.cdn.example.com") {
+		t.Fatalf("unexpected flow-style trojan ws URI: %s", res.Nodes[5].URI)
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if len(sub) > 0 && !containsSub(s, sub) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsSub(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}

@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"honkloom/internal/model"
 )
 
 type NetInterfaceInfo struct {
@@ -38,11 +40,28 @@ type DoctorReport struct {
 }
 
 func RunDoctor(mock bool, coreBin string) DoctorReport {
+	return RunDoctorForEngine(mock, model.EngineHonk, coreBin)
+}
+
+func RunDoctorForEngine(mock bool, engine, coreBin string) DoctorReport {
+	isDAE := strings.EqualFold(strings.TrimSpace(engine), model.EngineDAE)
 	if mock || runtime.GOOS != "linux" {
 		mockIfaces := []NetInterfaceInfo{
 			{Name: "br-lan", IPv4: "192.168.3.252", Up: true, Kind: "bridge"},
 			{Name: "eth0", IPv4: "192.168.3.240", Up: true, Kind: "ethernet"},
 			{Name: "enp1s0", IPv4: "", Up: false, Kind: "ethernet"},
+		}
+		checks := []DoctorCheck{
+			{ID: "kernel", Title: "内核与通道", Value: "6.12.103 (6.12 正式版)", Status: "ok"},
+			{ID: "btf", Title: "BTF", Value: "内核 BTF", Status: "ok"},
+			{ID: "bpffs", Title: "bpffs", Value: "已挂载", Status: "ok"},
+			{ID: "nfqueue", Title: "NFQUEUE", Value: "可用", Status: "ok"},
+			{ID: "forward", Title: "IPv4 转发", Value: "已启用", Status: "ok"},
+			{ID: "conflicts", Title: "冲突代理", Value: "无", Status: "ok"},
+		}
+		if isDAE {
+			checks[0].Value = "6.12.103 (dae 支持)"
+			checks[3].Value = "无需（dae 不依赖）"
 		}
 		return DoctorReport{
 			OS:            runtime.GOOS + " (预览模式)",
@@ -51,14 +70,7 @@ func RunDoctor(mock bool, coreBin string) DoctorReport {
 			Lane:          "mock",
 			Interfaces:    []string{"br-lan", "eth0", "enp1s0"},
 			NetInterfaces: mockIfaces,
-			Checks: []DoctorCheck{
-				{ID: "kernel", Title: "内核与通道", Value: "6.12.103 (6.12 正式版)", Status: "ok"},
-				{ID: "btf", Title: "BTF", Value: "内核 BTF", Status: "ok"},
-				{ID: "bpffs", Title: "bpffs", Value: "已挂载", Status: "ok"},
-				{ID: "nfqueue", Title: "NFQUEUE", Value: "可用", Status: "ok"},
-				{ID: "forward", Title: "IPv4 转发", Value: "已启用", Status: "ok"},
-				{ID: "conflicts", Title: "冲突代理", Value: "无", Status: "ok"},
-			},
+			Checks:        checks,
 		}
 	}
 
@@ -71,7 +83,17 @@ func RunDoctor(mock bool, coreBin string) DoctorReport {
 	isOpenWrt := fileReadable("/etc/openwrt_release")
 	lane := "unsupported"
 	kCheck := DoctorCheck{ID: "kernel", Title: "内核与通道", Value: kernel}
-	if maj > 6 || (maj == 6 && min >= 12) {
+	if isDAE {
+		if maj > 5 || (maj == 5 && min >= 17) {
+			lane = "dae"
+			kCheck.Status = "ok"
+			kCheck.Value = fmt.Sprintf("%s (dae 支持)", kernel)
+		} else {
+			kCheck.Status = "err"
+			kCheck.Value = fmt.Sprintf("%s (不支持)", kernel)
+			kCheck.Hint = "dae 要求 Linux 5.17+ 内核，当前内核过低。"
+		}
+	} else if maj > 6 || (maj == 6 && min >= 12) {
 		lane = "stable"
 		kCheck.Status = "ok"
 		kCheck.Value = fmt.Sprintf("%s (6.12 正式版)", kernel)
@@ -106,7 +128,11 @@ func RunDoctor(mock bool, coreBin string) DoctorReport {
 	} else {
 		btf.Status = "err"
 		btf.Value = "缺失"
-		btf.Hint = "缺少 BTF 文件，honk 无法解析内核结构。"
+		if isDAE {
+			btf.Hint = "缺少 BTF 文件，dae 无法加载 CO-RE eBPF。"
+		} else {
+			btf.Hint = "缺少 BTF 文件，honk 无法解析内核结构。"
+		}
 		btf.FixCmd = "ls -lh /sys/kernel/btf/vmlinux"
 	}
 
@@ -122,7 +148,10 @@ func RunDoctor(mock bool, coreBin string) DoctorReport {
 	}
 
 	nfq := DoctorCheck{ID: "nfqueue", Title: "NFQUEUE"}
-	if dirExists("/sys/module/nft_queue") || dirExists("/sys/module/nfnetlink_queue") {
+	if isDAE {
+		nfq.Status = "ok"
+		nfq.Value = "无需（dae 不依赖）"
+	} else if dirExists("/sys/module/nft_queue") || dirExists("/sys/module/nfnetlink_queue") {
 		nfq.Status = "ok"
 		nfq.Value = "可用"
 	} else {
@@ -144,8 +173,12 @@ func RunDoctor(mock bool, coreBin string) DoctorReport {
 	}
 
 	conf := DoctorCheck{ID: "conflicts", Title: "冲突代理", Status: "ok", Value: "无"}
+	conflictProcs := []string{"dae", "daed", "mihomo", "sing-box", "clash"}
+	if isDAE {
+		conflictProcs = []string{"honk-core", "daed", "mihomo", "sing-box", "clash"}
+	}
 	var running []string
-	for _, proc := range []string{"dae", "daed", "mihomo", "sing-box", "clash"} {
+	for _, proc := range conflictProcs {
 		if err := exec.Command("pidof", proc).Run(); err == nil {
 			running = append(running, proc)
 		}
@@ -156,18 +189,24 @@ func RunDoctor(mock bool, coreBin string) DoctorReport {
 		conf.Hint = "同机存在其他透明代理核心，同时运行会造成 eBPF / 路由冲突，请先停止。"
 	}
 
-	coreCheck := DoctorCheck{ID: "core", Title: "honk-core 核心"}
+	coreTitle := "honk-core 核心"
+	coreHint := "请安装 honk-core 二进制至 /usr/bin/honk-core。"
+	if isDAE {
+		coreTitle = "dae 核心"
+		coreHint = "请安装 dae 二进制至 /usr/bin/dae（来自 openwrt-daede）。"
+	}
+	coreCheck := DoctorCheck{ID: "core", Title: coreTitle}
 	if _, err := exec.LookPath(coreBin); err == nil {
 		out, _ := exec.Command(coreBin, "--version").CombinedOutput()
 		coreCheck.Status = "ok"
-		coreCheck.Value = strings.TrimSpace(string(out))
+		coreCheck.Value = firstLine(string(out))
 		if coreCheck.Value == "" {
 			coreCheck.Value = coreBin
 		}
 	} else {
 		coreCheck.Status = "err"
 		coreCheck.Value = "未安装"
-		coreCheck.Hint = "请安装 honk-core 二进制至 /usr/bin/honk-core。"
+		coreCheck.Hint = coreHint
 	}
 
 	netIfaces := ListNetInterfaces()

@@ -159,21 +159,21 @@ func validGeoDatFile(path string, size int64) bool {
 
 func (m *Manager) reloadAfterGeoUpdate() {
 	if m.coreActive() {
-		bin := m.coreBin
-		if bin == "" {
-			bin = "/usr/bin/honk-core"
-		}
-		if err := exec.Command(bin, "reload").Run(); err == nil {
-			m.AppendLog("info", "geodata", "已热重载 honk-core，新 Geo 数据生效")
+		if err := m.Reload(); err == nil {
+			m.AppendLog("info", "geodata", "已热重载 "+m.coreDisplayName()+"，新 Geo 数据生效")
 			return
 		}
 		_ = m.Restart()
 	}
-	// If daed/dae is running on the same OpenWrt box, hot-reload it too.
+	// If the other eBPF core is running on the same OpenWrt box, hot-reload it too.
 	if err := exec.Command("/bin/pidof", "daed").Run(); err == nil {
 		_ = exec.Command("/etc/init.d/daed", "reload").Run()
-	} else if err := exec.Command("/bin/pidof", "dae").Run(); err == nil {
-		_ = exec.Command("/etc/init.d/dae", "hot_reload").Run()
+	} else if m.Engine() != model.EngineDAE {
+		if err := exec.Command("/bin/pidof", "dae").Run(); err == nil {
+			_ = exec.Command("/etc/init.d/dae", "hot_reload").Run()
+		}
+	} else if err := exec.Command("/bin/pidof", "honk-core").Run(); err == nil {
+		_ = exec.Command("/usr/bin/honk-core", "reload").Run()
 	}
 }
 

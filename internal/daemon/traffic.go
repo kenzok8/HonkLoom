@@ -3,13 +3,18 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"honkloom/internal/model"
 )
 
 type TrafficSample struct {
@@ -42,6 +47,7 @@ type TrafficRing struct {
 	samples     []TrafficSample
 	totalDown   int64
 	totalUp     int64
+	lastPollAt  time.Time
 	activeConns int
 	topProxies  []TrafficRankItem
 	topDomains  []TrafficRankItem
@@ -94,7 +100,11 @@ func (m *Manager) TrafficStats(window string) TrafficSnapshot {
 		m.traffic = newTrafficRing(m.mockMode)
 	}
 	if !m.mockMode {
-		m.pollClashConnections()
+		if m.Engine() == model.EngineDAE {
+			m.pollDAENativeTraffic(window)
+		} else {
+			m.pollClashConnections()
+		}
 	} else {
 		m.tickMockTraffic()
 	}
@@ -257,4 +267,328 @@ func (m *Manager) pollClashConnections() {
 	}
 	m.traffic.topProxies = rank(proxyMap)
 	m.traffic.topDomains = rank(domMap)
+}
+
+func parseStrInt64(p *string) int64 {
+	if p == nil {
+		return 0
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(*p), 10, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
+func parsePlainInt64(s string) int64 {
+	v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
+func hostFromAddr(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(addr); err == nil && h != "" {
+		return h
+	}
+	return addr
+}
+
+func (m *Manager) daeNativeGetJSON(ctx context.Context, client *http.Client, listen, secret, path string, dst any) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+listen+path, nil)
+	if err != nil {
+		return false
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	return json.NewDecoder(resp.Body).Decode(dst) == nil
+}
+
+func (m *Manager) pollDAENativeTraffic(window string) {
+	m.mu.Lock()
+	listen := m.nativeListen
+	secret := m.nativeSecret
+	m.mu.Unlock()
+	if listen == "" {
+		listen = "127.0.0.1:9527"
+	}
+
+	winSec, maxPts := 1800, 40
+	switch window {
+	case "5m":
+		winSec, maxPts = 300, 20
+	case "1h":
+		winSec, maxPts = 3600, 60
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 2500 * time.Millisecond}
+
+	// 1. Traffic history samples (native bps time series)
+	var hist struct {
+		Samples []struct {
+			SampledAt              string  `json:"sampled_at"`
+			UploadBytesPerSecond   *string `json:"upload_bytes_per_second"`
+			DownloadBytesPerSecond *string `json:"download_bytes_per_second"`
+			Connections            *uint64 `json:"connections"`
+		} `json:"samples"`
+	}
+	histOK := m.daeNativeGetJSON(ctx, client, listen, secret,
+		fmt.Sprintf("/api/v1/runtime/traffic/history?window_seconds=%d&max_points=%d", winSec, maxPts), &hist)
+
+	// 2. Active connections for top proxies & domains
+	type daeConn struct {
+		Dst           string   `json:"dst"`
+		Domain        *string  `json:"domain"`
+		Outbound      *string  `json:"outbound"`
+		Chain         []string `json:"chain"`
+		UploadBytes   *string  `json:"upload_bytes"`
+		DownloadBytes *string  `json:"download_bytes"`
+	}
+	var connList struct {
+		TCP      []daeConn `json:"tcp"`
+		UDP      []daeConn `json:"udp"`
+		TotalTCP uint64    `json:"total_tcp"`
+		TotalUDP uint64    `json:"total_udp"`
+	}
+	connOK := m.daeNativeGetJSON(ctx, client, listen, secret, "/api/v1/connections?limit=500&sort=total&order=desc", &connList)
+
+	// 3. Cumulative outbound counters & direct stats
+	var outbounds struct {
+		Outbounds []struct {
+			Name              string `json:"name"`
+			Kind              string `json:"kind"`
+			ActiveConnections uint64 `json:"active_connections"`
+			UploadBytes       string `json:"upload_bytes"`
+			DownloadBytes     string `json:"download_bytes"`
+		} `json:"outbounds"`
+	}
+	obOK := m.daeNativeGetJSON(ctx, client, listen, secret, "/api/v1/runtime/outbounds", &outbounds)
+
+	var directStats struct {
+		Enabled   bool   `json:"enabled"`
+		Attached  bool   `json:"attached"`
+		UpBytes   string `json:"up_bytes"`
+		DownBytes string `json:"down_bytes"`
+	}
+	dsOK := m.daeNativeGetJSON(ctx, client, listen, secret, "/api/v1/runtime/direct-stats", &directStats)
+
+	if !histOK && !connOK && !obOK {
+		return
+	}
+
+	proxyMap := map[string]*TrafficRankItem{}
+	domMap := map[string]*TrafficRankItem{}
+	var connSum int64
+	var activeConns int
+
+	if connOK {
+		allConns := make([]daeConn, 0, len(connList.TCP)+len(connList.UDP))
+		allConns = append(allConns, connList.TCP...)
+		allConns = append(allConns, connList.UDP...)
+		activeConns = int(connList.TotalTCP + connList.TotalUDP)
+		if activeConns == 0 {
+			activeConns = len(allConns)
+		}
+		for _, c := range allConns {
+			up := parseStrInt64(c.UploadBytes)
+			down := parseStrInt64(c.DownloadBytes)
+			connSum += up + down
+
+			pName := "DIRECT"
+			if c.Outbound != nil && strings.TrimSpace(*c.Outbound) != "" {
+				pName = strings.TrimSpace(*c.Outbound)
+			} else if len(c.Chain) > 0 && strings.TrimSpace(c.Chain[0]) != "" {
+				pName = strings.TrimSpace(c.Chain[0])
+			}
+			pi := proxyMap[pName]
+			if pi == nil {
+				pi = &TrafficRankItem{Name: pName}
+				proxyMap[pName] = pi
+			}
+			pi.Down += down
+			pi.Up += up
+			pi.Conns++
+
+			host := ""
+			if c.Domain != nil {
+				host = strings.TrimSpace(*c.Domain)
+			}
+			if host == "" {
+				host = hostFromAddr(c.Dst)
+			}
+			if host != "" {
+				di := domMap[host]
+				if di == nil {
+					di = &TrafficRankItem{Name: host}
+					domMap[host] = di
+				}
+				di.Down += down
+				di.Up += up
+				di.Conns++
+			}
+		}
+	}
+
+	var obDirectDown, obDirectUp int64
+	if obOK {
+		for _, ob := range outbounds.Outbounds {
+			u := parsePlainInt64(ob.UploadBytes)
+			d := parsePlainInt64(ob.DownloadBytes)
+			if strings.EqualFold(ob.Name, "direct") {
+				obDirectDown = max(obDirectDown, d)
+				obDirectUp = max(obDirectUp, u)
+			}
+			if u+d > 0 || ob.ActiveConnections > 0 {
+				pi := proxyMap[ob.Name]
+				if pi == nil {
+					pi = &TrafficRankItem{Name: ob.Name}
+					proxyMap[ob.Name] = pi
+				}
+				if d > pi.Down {
+					pi.Down = d
+				}
+				if u > pi.Up {
+					pi.Up = u
+				}
+				if int(ob.ActiveConnections) > pi.Conns {
+					pi.Conns = int(ob.ActiveConnections)
+				}
+			}
+		}
+	}
+	if dsOK && directStats.Attached {
+		du := parsePlainInt64(directStats.UpBytes)
+		dd := parsePlainInt64(directStats.DownBytes)
+		// Avoid double-counting when runtime/outbounds already includes "direct".
+		if du > obDirectUp || dd > obDirectDown {
+			pi := proxyMap["direct"]
+			if pi == nil {
+				pi = &TrafficRankItem{Name: "direct"}
+				proxyMap["direct"] = pi
+			}
+			if dd > pi.Down {
+				pi.Down = dd
+			}
+			if du > pi.Up {
+				pi.Up = du
+			}
+		}
+	}
+
+	var totalDown, totalUp int64
+	for _, v := range proxyMap {
+		totalDown += v.Down
+		totalUp += v.Up
+	}
+
+	rank := func(mp map[string]*TrafficRankItem) []TrafficRankItem {
+		var sum int64
+		for _, v := range mp {
+			sum += v.Down + v.Up
+		}
+		out := make([]TrafficRankItem, 0, len(mp))
+		for _, v := range mp {
+			if sum > 0 {
+				v.Share = math.Round(float64(v.Down+v.Up)/float64(sum)*1000) / 10
+			} else if len(mp) > 0 && v.Conns > 0 {
+				v.Share = math.Round(float64(v.Conns)/float64(max(activeConns, 1))*1000) / 10
+			}
+			out = append(out, *v)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			ti, tj := out[i].Down+out[i].Up, out[j].Down+out[j].Up
+			if ti != tj {
+				return ti > tj
+			}
+			return out[i].Conns > out[j].Conns
+		})
+		if len(out) > 8 {
+			out = out[:8]
+		}
+		return out
+	}
+
+	m.traffic.mu.Lock()
+	defer m.traffic.mu.Unlock()
+	now := time.Now()
+	prevDown, prevUp, prevAt := m.traffic.totalDown, m.traffic.totalUp, m.traffic.lastPollAt
+	if totalDown > 0 || totalUp > 0 {
+		m.traffic.totalDown = totalDown
+		m.traffic.totalUp = totalUp
+	} else if connSum > 0 {
+		var dSum, uSum int64
+		for _, v := range proxyMap {
+			dSum += v.Down
+			uSum += v.Up
+		}
+		m.traffic.totalDown = dSum
+		m.traffic.totalUp = uSum
+	}
+	m.traffic.lastPollAt = now
+	if connOK {
+		m.traffic.activeConns = activeConns
+	}
+	if histOK && len(hist.Samples) > 0 {
+		samples := make([]TrafficSample, 0, len(hist.Samples))
+		for _, s := range hist.Samples {
+			label := now.Format("15:04")
+			if ts, err := time.Parse(time.RFC3339Nano, s.SampledAt); err == nil {
+				label = ts.Local().Format("15:04")
+			}
+			samples = append(samples, TrafficSample{
+				Time: label,
+				Down: parseStrInt64(s.DownloadBytesPerSecond),
+				Up:   parseStrInt64(s.UploadBytesPerSecond),
+			})
+			if !connOK && s.Connections != nil {
+				m.traffic.activeConns = int(*s.Connections)
+			}
+		}
+		m.traffic.samples = samples
+	} else {
+		// Fallback delta sampling when dae traffic history buffer has no points yet.
+		var downBps, upBps int64
+		if !prevAt.IsZero() {
+			dt := now.Sub(prevAt).Seconds()
+			if dt < 1 {
+				dt = 1
+			}
+			if m.traffic.totalDown > prevDown {
+				downBps = int64(float64(m.traffic.totalDown-prevDown) / dt)
+			}
+			if m.traffic.totalUp > prevUp {
+				upBps = int64(float64(m.traffic.totalUp-prevUp) / dt)
+			}
+		}
+		m.traffic.samples = append(m.traffic.samples, TrafficSample{
+			Time: now.Format("15:04"),
+			Down: downBps,
+			Up:   upBps,
+		})
+		if len(m.traffic.samples) > 180 {
+			m.traffic.samples = m.traffic.samples[len(m.traffic.samples)-180:]
+		}
+	}
+	if len(proxyMap) > 0 {
+		m.traffic.topProxies = rank(proxyMap)
+	}
+	if len(domMap) > 0 {
+		m.traffic.topDomains = rank(domMap)
+	}
 }
