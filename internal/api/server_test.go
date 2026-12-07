@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -178,5 +179,35 @@ func TestAPIApplyPreservesStoppedStateAndSubUpdate(t *testing.T) {
 	nd := nodeResp["node"].(map[string]any)
 	if nd["name"] != "香港专线自改" || nd["region"] != "家宽" || nd["address"] != "hk-new.example.invalid" || int(nd["port"].(float64)) != 8443 || nd["subId"] != nil {
 		t.Fatalf("unexpected updated node: %+v", nd)
+	}
+}
+
+func TestAPIApplyRefusesBlankStateOverwritingExistingDAENodes(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.dae")
+	origCfg := "node {\n    hk1: 'vless://11111111-1111-1111-1111-111111111111@hk.example.invalid:443#HK'\n}\n"
+	if err := os.WriteFile(cfgPath, []byte(origCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := daemon.NewManager("/usr/bin/honk-core", cfgPath, true)
+	srv, err := NewServer(filepath.Join(dir, "state.json"), "/usr/bin/honk-core", 2027, false, mgr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Routes()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apply", bytes.NewBufferString(`{"reason":"accidental empty apply"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when blank state tries to overwrite existing config.dae nodes, got %d: %s", rec.Code, rec.Body.String())
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != origCfg {
+		t.Fatalf("existing config.dae must remain untouched on refused blank apply")
 	}
 }

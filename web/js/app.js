@@ -2381,7 +2381,7 @@
             <span class="rank-idx num">${idx + 1}</span>
             <div class="row-main">
               <div class="row-title">
-                <span class="tag">${P.escapeHTML(rule.match)}</span>
+                <span class="tag ${rule.match === "geosite" ? "tag-service" : ""}">${P.escapeHTML(P.ruleMatchLabel(rule.match))}</span>
                 <span class="mono">${P.escapeHTML(rule.value)}</span>
                 <span class="tag tag-accent">→ ${P.escapeHTML(rule.outbound)}</span>
               </div>
@@ -2397,7 +2397,7 @@
           .join("")
       : `<div class="empty-state">
            <h3>暂无自定义规则</h3>
-           <p>自定义规则优先级高于内置场景，适合为特定域名、内网 IP 或本机进程指定独立出口。</p>
+           <p>自定义规则优先级高于内置场景。点击右上角「+ 添加规则」，可一键勾选常见服务或编写自定义条件。</p>
          </div>`;
 
     container.innerHTML = `
@@ -3744,68 +3744,529 @@
     });
   }
 
+  let modalCleanupFn = null;
+
+  function detectExistingServiceOutbound(svc, routing) {
+    const r = routing || {};
+    const normVal = (m, v) => {
+      const s = String(v || "").trim().toLowerCase();
+      return m === "geosite" ? s.replace(/^geosite:\s*/, "") : s;
+    };
+    const targetVal = normVal(svc.match, svc.value);
+
+    for (const rule of r.customRules || []) {
+      if (rule.enabled === false) continue;
+      if (svc.match === "geosite" && rule.match === "geosite" && normVal("geosite", rule.value) === targetVal) {
+        return rule.outbound || "proxy";
+      }
+      if (svc.match === "suffix" && (rule.match === "suffix" || rule.match === "domain") && normVal(rule.match, rule.value) === targetVal) {
+        return rule.outbound || "proxy";
+      }
+    }
+
+    const overrides = r.scenarioOverrides || {};
+    const overrideHas = (ov) => {
+      if (!ov || !Array.isArray(ov.domains) || !ov.domains.length) return null;
+      return ov.domains.some((d) => {
+        const s = String(d || "").trim().toLowerCase();
+        if (svc.match === "geosite") {
+          return s === `geosite:${targetVal}` || s === `geosite: ${targetVal}`;
+        }
+        return s === targetVal || s === `suffix:${targetVal}` || s === `suffix: ${targetVal}`;
+      });
+    };
+
+    if (svc.scenario === "ai" && r.aiSplit) {
+      const ov = overrides.ai;
+      const customHit = overrideHas(ov);
+      if (customHit === null || customHit === true) {
+        return ov?.outbound || r.aiGroup || "proxy";
+      }
+    }
+    if (svc.scenario === "media" && r.mediaSplit) {
+      const ov = overrides.media;
+      const customHit = overrideHas(ov);
+      if (customHit === null || customHit === true) {
+        return ov?.outbound || r.mediaGroup || "proxy";
+      }
+    }
+    return "";
+  }
+
+  function ruleValuePlaceholder(match) {
+    const map = {
+      geosite: "例如：github、netflix 或 telegram",
+      suffix: "例如：openai.com 或 apple.com",
+      domain: "例如：api.openai.com",
+      keyword: "例如：google",
+      dip: "例如：192.168.10.0/24",
+      pname: "例如：qbittorrent",
+      raw: "例如：domain(geosite: github) -> proxy"
+    };
+    return map[match] || "填写匹配内容";
+  }
+
   function openRuleModal(editIdx = -1) {
-    const isEdit = editIdx >= 0 && S.data.state.routing.customRules[editIdx];
-    const existing = isEdit ? S.data.state.routing.customRules[editIdx] : { match: "domain_suffix", value: "", outbound: (S.data.state.groups?.[0]?.name || "proxy"), note: "" };
-    const outbounds = [...(S.data.state.groups || []).map((g) => g.name), "direct", "direct(must)", "block"];
-    openModal(
-      isEdit ? "编辑自定义规则" : "添加自定义规则",
-      `
-        <div class="form-grid">
+    const liveRules = S.data.state.routing.customRules || [];
+    const isEdit = editIdx >= 0 && liveRules[editIdx];
+    const defaultOutbound = S.data.state.groups?.[0]?.name || "direct";
+    const existing = isEdit
+      ? liveRules[editIdx]
+      : { match: "suffix", value: "", outbound: defaultOutbound, note: "" };
+
+    let activeTab = isEdit ? "custom" : "service";
+    let svcOutbound = defaultOutbound;
+    let svcQuery = "";
+    const selectedSvcIds = new Set();
+
+    let customState = {
+      match: existing.match || "suffix",
+      outbound: existing.outbound || defaultOutbound,
+      value: existing.value || "",
+      note: existing.note || ""
+    };
+
+    const builtinOutbounds = [
+      { value: "direct", label: "direct", sub: "直连" },
+      { value: "direct(must)", label: "direct(must)", sub: "强制直连" },
+      { value: "block", label: "block", sub: "拦截" }
+    ];
+    const groupOutbounds = (S.data.state.groups || []).map((g) => ({
+      value: g.name,
+      label: g.name,
+      sub: g.policy || "策略组"
+    }));
+    const allOutboundNames = new Set([
+      ...builtinOutbounds.map((x) => x.value),
+      ...groupOutbounds.map((x) => x.value)
+    ]);
+    if (customState.outbound && !allOutboundNames.has(customState.outbound)) {
+      groupOutbounds.push({ value: customState.outbound, label: customState.outbound, sub: "自定义" });
+    }
+
+    const catalogById = new Map();
+    for (const cat of P.serviceRuleCatalog || []) {
+      for (const item of cat.items) catalogById.set(item.id, item);
+    }
+
+    let dropdownOpen = false;
+    let dropdownFilter = "";
+
+    const renderOutboundPickerHTML = (currentVal) => {
+      const isBuiltin = builtinOutbounds.some((x) => x.value === currentVal);
+      const q = dropdownFilter.trim().toLowerCase();
+      const matchFn = (x) => !q || x.label.toLowerCase().includes(q) || x.sub.toLowerCase().includes(q);
+      const fBuiltin = builtinOutbounds.filter(matchFn);
+      const fGroups = groupOutbounds.filter(matchFn);
+
+      const renderItems = (list) =>
+        list
+          .map(
+            (it) => `
+              <button class="svc-ob-option ${it.value === currentVal ? "active" : ""}" data-ob-val="${P.escapeHTML(it.value)}" type="button">
+                <span class="svc-ob-check">${it.value === currentVal ? "✓" : ""}</span>
+                <span class="svc-ob-name mono">${P.escapeHTML(it.label)}</span>
+                <span class="svc-ob-sub">${P.escapeHTML(it.sub)}</span>
+              </button>`
+          )
+          .join("");
+
+      const emptyMenu = !fBuiltin.length && !fGroups.length ? `<div class="svc-ob-empty">无匹配出站</div>` : "";
+
+      return `
+        <div class="svc-ob-picker ${dropdownOpen ? "open" : ""}" id="rule-ob-picker">
+          <button class="svc-ob-trigger" id="rule-ob-trigger" type="button" aria-expanded="${dropdownOpen}">
+            <span class="svc-ob-trigger-left">
+              <span class="mono">${P.escapeHTML(currentVal)}</span>
+              <span class="svc-ob-kind">${isBuiltin ? "内置" : "策略组"}</span>
+            </span>
+            <svg class="svc-ob-caret" width="14" height="14" viewBox="0 0 20 20" fill="none"><path d="M5.5 7.5L10 12L14.5 7.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          ${
+            dropdownOpen
+              ? `
+            <div class="svc-ob-menu" id="rule-ob-menu">
+              <div class="svc-ob-search-wrap">
+                <svg width="14" height="14" viewBox="0 0 20 20" fill="none"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.6"/><path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                <input type="text" id="rule-ob-search" value="${P.escapeHTML(dropdownFilter)}" placeholder="筛选出站策略…" autocomplete="off" />
+              </div>
+              <div class="svc-ob-scroll">
+                ${fBuiltin.length ? `<div class="svc-ob-group-label">内置</div>${renderItems(fBuiltin)}` : ""}
+                ${fGroups.length ? `<div class="svc-ob-group-label">策略组</div>${renderItems(fGroups)}` : ""}
+                ${emptyMenu}
+              </div>
+            </div>`
+              : ""
+          }
+        </div>
+      `;
+    };
+
+    const renderServiceBodyHTML = () => {
+      const q = svcQuery.trim().toLowerCase();
+      const routing = S.data.state.routing;
+      let totalShown = 0;
+
+      const catsHTML = (P.serviceRuleCatalog || [])
+        .map((cat) => {
+          const items = cat.items.filter(
+            (it) => !q || it.name.toLowerCase().includes(q) || it.value.toLowerCase().includes(q) || cat.title.includes(q)
+          );
+          if (!items.length) return "";
+          totalShown += items.length;
+          return `
+            <div class="svc-cat">
+              <div class="svc-cat-title">${P.escapeHTML(cat.title)}</div>
+              <div class="svc-cat-grid">
+                ${items
+                  .map((it) => {
+                    const existingOut = detectExistingServiceOutbound(it, routing);
+                    const disabled = Boolean(existingOut);
+                    const checked = !disabled && selectedSvcIds.has(it.id);
+                    return `
+                      <button class="svc-item ${checked ? "selected" : ""} ${disabled ? "disabled" : ""}" data-svc-id="${P.escapeHTML(it.id)}" type="button" ${disabled ? "disabled" : ""}>
+                        <span class="svc-checkbox" aria-hidden="true">${checked ? `<svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.2 6.2L4.8 8.8L9.8 3.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>` : ""}</span>
+                        <span class="svc-item-text">
+                          <span class="svc-item-name">${P.escapeHTML(it.name)}</span>
+                          ${
+                            disabled
+                              ? `<span class="svc-item-sub">已有规则：${P.escapeHTML(existingOut)}</span>`
+                              : `<span class="svc-item-tag mono">${P.escapeHTML(it.match === "geosite" ? it.value : `suffix: ${it.value}`)}</span>`
+                          }
+                        </span>
+                      </button>`;
+                  })
+                  .join("")}
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      return `
+        <div class="svc-hint-box">
+          新规则将置于国内直连、游戏等内置场景之前，流量优先命中；「暂存」后可在页面底部统一生效，点「应用」立即校验并写入。
+        </div>
+        <div class="svc-top-bar">
+          <div class="field">
+            <span>出站策略</span>
+            <div id="rule-ob-slot">${renderOutboundPickerHTML(svcOutbound)}</div>
+          </div>
           <label class="field">
-            <span>匹配类型</span>
-            <select id="rule-match">
-              ${P.ruleMatches.map((m) => `<option value="${m.value}" ${existing.match === m.value ? "selected" : ""}>${P.escapeHTML(m.label)}</option>`).join("")}
-            </select>
-          </label>
-          <label class="field">
-            <span>出口策略</span>
-            <select id="rule-outbound">
-              ${outbounds.map((o) => `<option value="${P.escapeHTML(o)}" ${existing.outbound === o ? "selected" : ""}>${P.escapeHTML(o)}</option>`).join("")}
-            </select>
-          </label>
-          <label class="field full">
-            <span>匹配内容</span>
-            <input type="text" id="rule-value" value="${P.escapeHTML(existing.value || "")}" placeholder="例如：openai.com 或 192.168.10.0/24" />
-          </label>
-          <label class="field full">
-            <span>备注（可选）</span>
-            <input type="text" id="rule-note" value="${P.escapeHTML(existing.note || "")}" placeholder="简要说明用途" />
+            <span>筛选服务</span>
+            <input type="text" id="svc-filter-input" value="${P.escapeHTML(svcQuery)}" placeholder="搜索如 GitHub、Netflix、Telegram…" autocomplete="off" />
           </label>
         </div>
-      `,
-      `
-        <button class="btn btn-ghost" data-close-modal type="button">取消</button>
-        <button class="btn btn-primary" id="btn-save-rule" type="button">${isEdit ? "保存修改" : "添加"}</button>
-      `
-    );
+        <div class="svc-catalog-scroll" id="svc-catalog-scroll">
+          ${totalShown ? catsHTML : `<div class="svc-empty">没有匹配「${P.escapeHTML(svcQuery)}」的服务，可切换到「自定义条件」手动填写。</div>`}
+        </div>
+      `;
+    };
 
-    $("#btn-save-rule")?.addEventListener("click", () => {
-      const value = $("#rule-value").value.trim();
+    const renderCustomBodyHTML = () => `
+      <div class="form-grid">
+        <label class="field">
+          <span>匹配类型</span>
+          <select id="rule-match">
+            ${P.ruleMatches.map((m) => `<option value="${m.value}" ${customState.match === m.value ? "selected" : ""}>${P.escapeHTML(m.label)}</option>`).join("")}
+          </select>
+        </label>
+        <div class="field">
+          <span>出站策略</span>
+          <div id="rule-ob-slot">${renderOutboundPickerHTML(customState.outbound)}</div>
+        </div>
+        <label class="field full">
+          <span>匹配内容</span>
+          <input type="text" id="rule-value" value="${P.escapeHTML(customState.value)}" placeholder="${P.escapeHTML(ruleValuePlaceholder(customState.match))}" />
+        </label>
+        <label class="field full">
+          <span>备注（可选）</span>
+          <input type="text" id="rule-note" value="${P.escapeHTML(customState.note)}" placeholder="简要说明用途" />
+        </label>
+      </div>
+    `;
+
+    const buildBodyHTML = () => `
+      ${
+        isEdit
+          ? ""
+          : `
+        <div class="svc-mode-switch">
+          <div class="segmented" role="tablist" aria-label="添加规则方式">
+            <button class="seg-btn ${activeTab === "service" ? "active" : ""}" data-rule-mode="service" type="button" role="tab">常用服务</button>
+            <button class="seg-btn ${activeTab === "custom" ? "active" : ""}" data-rule-mode="custom" type="button" role="tab">自定义条件</button>
+          </div>
+        </div>`
+      }
+      <div id="rule-modal-panel">
+        ${activeTab === "service" ? renderServiceBodyHTML() : renderCustomBodyHTML()}
+      </div>
+    `;
+
+    const buildFootHTML = () => {
+      const selCount = selectedSvcIds.size;
+      const svcDisabled = activeTab === "service" && selCount === 0 ? "disabled" : "";
+      const leftHint =
+        activeTab === "service"
+          ? selCount > 0
+            ? `<span class="svc-foot-count">已选 <b>${selCount}</b> 项 <button class="text-action" id="btn-svc-clear" type="button" style="margin-left:6px">清空</button></span>`
+            : `<span class="svc-foot-count muted">勾选需要单独分流的服务</span>`
+          : `<span class="svc-foot-count muted">优先级高于内置场景</span>`;
+      return `
+        <div class="svc-foot-row">
+          ${leftHint}
+          <div class="svc-foot-actions">
+            <button class="btn btn-ghost" data-close-modal type="button">取消</button>
+            <button class="btn btn-secondary" id="btn-stage-rule" type="button" ${svcDisabled}>${isEdit ? "暂存修改" : "暂存"}</button>
+            <button class="btn btn-primary" id="btn-apply-rule" type="button" ${svcDisabled}>应用</button>
+          </div>
+        </div>
+      `;
+    };
+
+    const syncCustomInputs = () => {
+      const mEl = $("#rule-match");
+      const vEl = $("#rule-value");
+      const nEl = $("#rule-note");
+      if (mEl) customState.match = mEl.value;
+      if (vEl) customState.value = vEl.value;
+      if (nEl) customState.note = nEl.value;
+    };
+
+    const commitRuleChange = () => {
+      if (!Array.isArray(S.data.state.routing.customRules)) S.data.state.routing.customRules = [];
+      const rules = S.data.state.routing.customRules;
+      if (activeTab === "service") {
+        if (selectedSvcIds.size === 0) {
+          S.toast("请至少勾选一项常用服务", "warn");
+          return 0;
+        }
+        const now = Date.now();
+        let added = 0;
+        for (const id of selectedSvcIds) {
+          const svc = catalogById.get(id);
+          if (!svc) continue;
+          if (detectExistingServiceOutbound(svc, S.data.state.routing)) continue;
+          rules.push({
+            id: `rule-${now}-${added}`,
+            enabled: true,
+            match: svc.match,
+            value: svc.value,
+            outbound: svcOutbound,
+            note: svc.name
+          });
+          added++;
+        }
+        if (added === 0) {
+          S.toast("所选服务已存在规则", "warn");
+          return 0;
+        }
+        return added;
+      }
+
+      syncCustomInputs();
+      const value = customState.value.trim();
       if (!value) {
         S.toast("请填写匹配内容", "warn");
-        return;
+        return 0;
       }
-      if (isEdit) {
-        const cur = S.data.state.routing.customRules[editIdx];
-        cur.match = $("#rule-match").value;
+      if (isEdit && rules[editIdx]) {
+        const cur = rules[editIdx];
+        cur.match = customState.match;
         cur.value = value;
-        cur.outbound = $("#rule-outbound").value;
-        cur.note = $("#rule-note").value.trim();
+        cur.outbound = customState.outbound;
+        cur.note = customState.note.trim();
       } else {
-        S.data.state.routing.customRules.push({
+        rules.push({
           id: `rule-${Date.now()}`,
           enabled: true,
-          match: $("#rule-match").value,
+          match: customState.match,
           value,
-          outbound: $("#rule-outbound").value,
-          note: $("#rule-note").value.trim()
+          outbound: customState.outbound,
+          note: customState.note.trim()
         });
       }
-      S.markDirty();
-      closeModal();
-      renderCurrentPage();
+      return 1;
+    };
+
+    const bindOutboundPicker = () => {
+      const slot = $("#rule-ob-slot");
+      if (!slot) return;
+      const curVal = activeTab === "service" ? svcOutbound : customState.outbound;
+      slot.innerHTML = renderOutboundPickerHTML(curVal);
+
+      $("#rule-ob-trigger", slot)?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        dropdownOpen = !dropdownOpen;
+        if (dropdownOpen) dropdownFilter = "";
+        bindOutboundPicker();
+        if (dropdownOpen) {
+          const inp = $("#rule-ob-search", slot);
+          inp?.focus();
+        }
+      });
+
+      const searchEl = $("#rule-ob-search", slot);
+      searchEl?.addEventListener("click", (e) => e.stopPropagation());
+      searchEl?.addEventListener("input", (e) => {
+        dropdownFilter = e.target.value;
+        const pos = e.target.selectionStart;
+        bindOutboundPicker();
+        const nextInp = $("#rule-ob-search", slot);
+        if (nextInp) {
+          nextInp.focus();
+          try { nextInp.setSelectionRange(pos, pos); } catch {}
+        }
+      });
+
+      $$("[data-ob-val]", slot).forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const val = btn.dataset.obVal;
+          if (activeTab === "service") svcOutbound = val;
+          else customState.outbound = val;
+          dropdownOpen = false;
+          dropdownFilter = "";
+          bindOutboundPicker();
+        });
+      });
+    };
+
+    const refreshFooter = () => {
+      const foot = $(".modal-foot", $("#modal-root"));
+      if (!foot) return;
+      foot.innerHTML = buildFootHTML();
+      $$("[data-close-modal]", foot).forEach((b) => b.addEventListener("click", closeModal));
+      $("#btn-svc-clear", foot)?.addEventListener("click", () => {
+        selectedSvcIds.clear();
+        rerenderPanel();
+      });
+      $("#btn-stage-rule", foot)?.addEventListener("click", () => {
+        const count = commitRuleChange();
+        if (!count) return;
+        S.markDirty();
+        closeModal();
+        renderCurrentPage();
+        S.toast(isEdit ? "已暂存规则修改" : activeTab === "service" ? `已暂存 ${count} 条服务规则` : "已暂存自定义规则");
+      });
+      $("#btn-apply-rule", foot)?.addEventListener("click", async () => {
+        const count = commitRuleChange();
+        if (!count) return;
+        const applyBtn = $("#btn-apply-rule", foot);
+        const stageBtn = $("#btn-stage-rule", foot);
+        if (applyBtn) {
+          applyBtn.disabled = true;
+          applyBtn.textContent = "应用中…";
+        }
+        if (stageBtn) stageBtn.disabled = true;
+        try {
+          const reason = isEdit ? "更新自定义规则" : activeTab === "service" ? "新增常用服务规则" : "新增自定义规则";
+          const res = await S.saveAndApply(reason);
+          closeModal();
+          renderCurrentPage();
+          S.toast(res?.restarted === false ? "规则已校验写入（核心保持暂停状态）" : "规则已写入并生效");
+        } catch (err) {
+          S.markDirty();
+          renderCurrentPage();
+          S.toast(err.message, "err");
+          if (applyBtn) {
+            applyBtn.disabled = false;
+            applyBtn.textContent = "应用";
+          }
+          if (stageBtn) stageBtn.disabled = false;
+        }
+      });
+    };
+
+    const bindServiceCatalog = () => {
+      const panel = $("#rule-modal-panel");
+      if (!panel) return;
+      $$("[data-svc-id]", panel).forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.svcId;
+          if (!id || btn.disabled) return;
+          if (selectedSvcIds.has(id)) selectedSvcIds.delete(id);
+          else selectedSvcIds.add(id);
+          const scrollTop = $("#svc-catalog-scroll", panel)?.scrollTop || 0;
+          const scrollBox = $("#svc-catalog-scroll", panel);
+          btn.classList.toggle("selected", selectedSvcIds.has(id));
+          const box = $(".svc-checkbox", btn);
+          if (box) {
+            box.innerHTML = selectedSvcIds.has(id)
+              ? `<svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.2 6.2L4.8 8.8L9.8 3.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+              : "";
+          }
+          if (scrollBox) scrollBox.scrollTop = scrollTop;
+          refreshFooter();
+        });
+      });
+
+      const filterInp = $("#svc-filter-input", panel);
+      filterInp?.addEventListener("input", (e) => {
+        svcQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        rerenderPanel(false);
+        const nextInp = $("#svc-filter-input");
+        if (nextInp) {
+          nextInp.focus();
+          try { nextInp.setSelectionRange(pos, pos); } catch {}
+        }
+      });
+    };
+
+    const bindCustomForm = () => {
+      const panel = $("#rule-modal-panel");
+      if (!panel) return;
+      $("#rule-match", panel)?.addEventListener("change", (e) => {
+        customState.match = e.target.value;
+        const valInp = $("#rule-value", panel);
+        if (valInp) valInp.placeholder = ruleValuePlaceholder(customState.match);
+      });
+      $("#rule-value", panel)?.addEventListener("input", (e) => {
+        customState.value = e.target.value;
+      });
+      $("#rule-note", panel)?.addEventListener("input", (e) => {
+        customState.note = e.target.value;
+      });
+    };
+
+    const rerenderPanel = (resetDropdown = true) => {
+      if (resetDropdown) dropdownOpen = false;
+      const panel = $("#rule-modal-panel");
+      if (!panel) return;
+      panel.innerHTML = activeTab === "service" ? renderServiceBodyHTML() : renderCustomBodyHTML();
+      bindOutboundPicker();
+      if (activeTab === "service") bindServiceCatalog();
+      else bindCustomForm();
+      refreshFooter();
+    };
+
+    openModal(isEdit ? "编辑分流规则" : "添加分流规则", buildBodyHTML(), buildFootHTML(), !isEdit);
+
+    $$("[data-rule-mode]", $("#modal-root")).forEach((b) => {
+      b.addEventListener("click", () => {
+        const next = b.dataset.ruleMode;
+        if (next === activeTab) return;
+        if (activeTab === "custom") syncCustomInputs();
+        activeTab = next;
+        $$("[data-rule-mode]", $("#modal-root")).forEach((x) => x.classList.toggle("active", x.dataset.ruleMode === activeTab));
+        rerenderPanel(true);
+      });
     });
+
+    const onOutsideClick = (e) => {
+      if (!dropdownOpen) return;
+      if (!e.target.closest("#rule-ob-picker")) {
+        dropdownOpen = false;
+        bindOutboundPicker();
+      }
+    };
+    document.addEventListener("click", onOutsideClick);
+    modalCleanupFn = () => document.removeEventListener("click", onOutsideClick);
+
+    bindOutboundPicker();
+    if (activeTab === "service") bindServiceCatalog();
+    else bindCustomForm();
+    refreshFooter();
   }
 
   async function openPreviewDAEModal() {
@@ -3838,6 +4299,10 @@
   }
 
   function openModal(title, bodyHTML, footHTML, wide = false) {
+    if (typeof modalCleanupFn === "function") {
+      modalCleanupFn();
+      modalCleanupFn = null;
+    }
     const root = $("#modal-root");
     root.innerHTML = `
       <div class="modal-backdrop" id="active-modal">
@@ -3858,6 +4323,10 @@
   }
 
   function closeModal() {
+    if (typeof modalCleanupFn === "function") {
+      modalCleanupFn();
+      modalCleanupFn = null;
+    }
     $("#modal-root").innerHTML = "";
   }
 

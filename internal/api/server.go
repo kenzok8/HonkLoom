@@ -84,12 +84,43 @@ func (s *Server) renderForCurrentEngine(st model.AppState) compiler.RenderOutput
 	})
 }
 
+func daeConfigHasNodesOrSubs(raw string) bool {
+	inBlock := false
+	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if !inBlock {
+			if (strings.HasPrefix(t, "node") || strings.HasPrefix(t, "subscription")) && strings.Contains(t, "{") {
+				rest := strings.TrimSpace(t[strings.Index(t, "{")+1:])
+				if strings.Contains(rest, "://") {
+					return true
+				}
+				if !strings.Contains(rest, "}") {
+					inBlock = true
+				}
+			}
+			continue
+		}
+		if strings.Contains(t, "://") {
+			return true
+		}
+		if strings.HasPrefix(t, "}") || strings.Contains(t, "}") {
+			inBlock = false
+		}
+	}
+	return false
+}
+
 func (s *Server) loadOrInit() error {
 	data, err := os.ReadFile(s.statePath)
 	if os.IsNotExist(err) {
 		st := model.DefaultState()
 		if s.mockMode {
 			seedMockData(&st)
+		} else if existingCfg, readErr := os.ReadFile(s.mgr.ConfigPath()); readErr == nil && daeConfigHasNodesOrSubs(string(existingCfg)) {
+			s.mgr.AppendLog("warn", "state", "未找到 state.json，已初始化默认配置；检测到磁盘 config.dae 已有节点，请前往「分流 → 导入与源码」导入后再应用")
 		}
 		s.state = st
 		return s.persistLocked()
@@ -456,13 +487,15 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Reason       string `json:"reason"`
-		GuardSeconds int    `json:"guardSeconds"`
+		Reason          string `json:"reason"`
+		GuardSeconds    int    `json:"guardSeconds"`
+		ForceEmptyNodes bool   `json:"forceEmptyNodes"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
 
 	s.mu.Lock()
 	eng := s.mgr.Engine()
+	hasNoStateNodes := len(s.state.Nodes) == 0 && len(s.state.Subscriptions) == 0
 	prevOut := s.renderForCurrentEngine(s.state)
 	out := prevOut
 	snap := model.Snapshot{
@@ -481,6 +514,13 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	cfgPath := s.mgr.ConfigPath()
 	prevDiskCfg, prevDiskErr := os.ReadFile(cfgPath)
 	prevDiskSecrets, _ := os.ReadFile(filepath.Join(filepath.Dir(cfgPath), "secrets.dae"))
+
+	if hasNoStateNodes && !req.ForceEmptyNodes && prevDiskErr == nil && daeConfigHasNodesOrSubs(string(prevDiskCfg)) {
+		msg := "当前面板无任何节点或订阅，但磁盘 config.dae 已有节点配置；为防止重置覆盖，已中止写入。请先前往「分流 → 导入与源码」导入现有 config.dae，或添加节点后再应用。"
+		s.mgr.AppendLog("warn", "apply", msg)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+		return
+	}
 
 	if err := s.mgr.ValidateAndWrite(out); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

@@ -72,7 +72,7 @@ HonkLoom 是面向 [daeuniverse/honk](https://github.com/daeuniverse/honk) eBPF 
 
 ### 1. 一键自动识别架构与平台安装（推荐）
 
-脚本会自动检测系统类型（OpenWrt 25.12 `apk` / OpenWrt 24.10 `opkg` / Debian & Ubuntu `dpkg` / 通用 Linux）与 CPU 架构（`x86_64` / `arm64`），下载匹配安装包并完成 `SHA256SUMS` 校验：
+脚本会自动检测系统类型（OpenWrt 25.12 `apk` / OpenWrt 24.10 `opkg` / Debian & Ubuntu `dpkg` / 通用 Linux）与 CPU / OpenWrt `DISTRIB_ARCH` 架构，下载匹配安装包并完成 `SHA256SUMS` 校验：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kenzok8/HonkLoom/main/scripts/install.sh | sh
@@ -80,17 +80,32 @@ curl -fsSL https://raw.githubusercontent.com/kenzok8/HonkLoom/main/scripts/insta
 
 安装完成后访问：`http://<设备IP>:2027`
 
-### 2. 各平台手动安装包（[Releases](https://github.com/kenzok8/HonkLoom/releases)）
+### 2. OpenWrt 独立软件源（长期通过 `apk` / `opkg` 升级，不干扰官方包）
+
+仅包含 `honkloom` 包，使用与 `openwrt-feed` 同一把签名公钥（`dllkids-feed.pub.pem` / `dllkids-feed.pub`）：
+
+- **OpenWrt 25.12 (`apk`)**：先安装公钥到 `/etc/apk/keys/dllkids-feed.pub.pem`，再在 `/etc/apk/repositories.d/customfeeds.list` 添加：
+  ```text
+  https://down.dllkids.xyz/openwrt-feed/honkloom/25.12/<你的DISTRIB_ARCH>/packages.adb
+  ```
+- **OpenWrt 24.10 (`opkg`)**：先安装公钥到 `/etc/opkg/keys/`，再在 `/etc/opkg/customfeeds.conf` 添加：
+  ```text
+  src/gz honkloom https://down.dllkids.xyz/openwrt-feed/honkloom/24.10/<你的DISTRIB_ARCH>
+  ```
+
+公钥地址：`https://down.dllkids.xyz/openwrt-feed/keys/dllkids-feed.pub.pem`（25.12）/ `https://down.dllkids.xyz/openwrt-feed/keys/dllkids-feed.pub`（24.10）。
+
+### 3. 各平台手动安装包（[Releases](https://github.com/kenzok8/HonkLoom/releases)）
 
 | 平台 | 包格式 | 支持架构 | 是否内置 `honk-core` | 安装命令 |
 | :--- | :---: | :---: | :---: | :--- |
-| **OpenWrt 25.12** | `.apk` | `x86_64` / `aarch64_generic` | 否（搭配 `openwrt-honk`） | `apk add --allow-untrusted ./honkloom_*_openwrt-25.12_*.apk` |
-| **OpenWrt 24.10** | `.ipk` | `x86_64` / `aarch64_generic` | 否（搭配 `openwrt-honk`） | `opkg install ./honkloom_*_openwrt-24.10_*.ipk` |
+| **OpenWrt 25.12** | `.apk` | `x86_64` · `aarch64_generic` · `aarch64_cortex-a53/a72/a76` · `arm_cortex-a7_neon-vfpv4` · `arm_cortex-a9` | 否（搭配 `openwrt-honk`） | `apk add --allow-untrusted ./honkloom_*_openwrt-25.12_*.apk` |
+| **OpenWrt 24.10** | `.ipk` | `x86_64` · `aarch64_generic` · `aarch64_cortex-a53/a72/a76` · `arm_cortex-a7_neon-vfpv4` · `arm_cortex-a9` | 否（搭配 `openwrt-honk`） | `opkg install ./honkloom_*_openwrt-24.10_*.ipk` |
 | **iStoreOS / OpenWrt** | `.run` | `amd64` / `arm64` | 否（搭配 `openwrt-honk`） | iStoreOS 网页手动上传，或 `sh ./honkloom_*_linux_*.run` |
 | **Debian / Ubuntu** | `.deb` | `amd64` / `arm64` | 是（含 GeoIP / GeoSite） | `sudo dpkg -i ./honkloom_*_*.deb` |
 | **通用 Linux** | `.tar.gz` | `amd64` / `arm64` | 是（含 GeoIP / GeoSite） | 解压后执行 `sudo sh ./install.sh ./honkloom` |
 
-### 3. Docker 部署（实验性，仅限 Linux 6.12+ 宿主机）
+### 4. Docker 部署（实验性，仅限 Linux 6.12+ 宿主机）
 
 由于 eBPF 透明代理需要宿主机内核权限与 BTF 挂载，生产路由器与 Debian / Ubuntu 旁路由优先推荐使用上方原生包；进阶用户可参考 [docker-compose.yml](docker-compose.yml)：
 

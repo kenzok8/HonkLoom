@@ -63,12 +63,91 @@ window.HonkPresets = {
   },
 
   ruleMatches: [
+    { value: "geosite", label: "服务集 (geosite)" },
     { value: "suffix", label: "域名后缀 (suffix)" },
     { value: "domain", label: "完整域名 (full)" },
     { value: "keyword", label: "域名关键词 (keyword)" },
     { value: "dip", label: "目标 IP/CIDR (dip)" },
     { value: "pname", label: "本机进程名 (pname)" },
     { value: "raw", label: "原始 dae 表达式" }
+  ],
+
+  ruleMatchLabel(match) {
+    const map = {
+      geosite: "服务集",
+      suffix: "域名后缀",
+      domain: "完整域名",
+      keyword: "关键词",
+      dip: "目标 IP",
+      pname: "进程名",
+      raw: "原始规则"
+    };
+    return map[match] || match || "规则";
+  },
+
+  serviceRuleCatalog: [
+    {
+      id: "media",
+      title: "影音流媒体",
+      items: [
+        { id: "youtube", name: "YouTube", match: "geosite", value: "youtube", scenario: "media" },
+        { id: "netflix", name: "Netflix", match: "geosite", value: "netflix", scenario: "media" },
+        { id: "disney", name: "Disney+", match: "geosite", value: "disney", scenario: "media" },
+        { id: "spotify", name: "Spotify", match: "geosite", value: "spotify", scenario: "media" },
+        { id: "tiktok", name: "TikTok", match: "geosite", value: "tiktok" },
+        { id: "twitch", name: "Twitch", match: "geosite", value: "twitch" },
+        { id: "bilibili", name: "Bilibili", match: "geosite", value: "bilibili" },
+        { id: "bahamut", name: "Bahamut", match: "geosite", value: "bahamut", scenario: "media" }
+      ]
+    },
+    {
+      id: "social",
+      title: "社交与通讯",
+      items: [
+        { id: "telegram", name: "Telegram", match: "geosite", value: "telegram" },
+        { id: "twitter", name: "X (Twitter)", match: "geosite", value: "twitter" },
+        { id: "discord", name: "Discord", match: "geosite", value: "discord" },
+        { id: "instagram", name: "Instagram", match: "geosite", value: "instagram" },
+        { id: "whatsapp", name: "WhatsApp", match: "geosite", value: "whatsapp" },
+        { id: "line", name: "LINE", match: "geosite", value: "line" },
+        { id: "reddit", name: "Reddit", match: "geosite", value: "reddit" }
+      ]
+    },
+    {
+      id: "ai",
+      title: "AI 服务",
+      items: [
+        { id: "openai", name: "OpenAI", match: "geosite", value: "openai", scenario: "ai" },
+        { id: "anthropic", name: "Anthropic", match: "geosite", value: "anthropic", scenario: "ai" },
+        { id: "google-gemini", name: "Google Gemini", match: "geosite", value: "google-gemini", scenario: "ai" },
+        { id: "perplexity", name: "Perplexity", match: "geosite", value: "perplexity" },
+        { id: "cursor", name: "Cursor", match: "suffix", value: "cursor.sh", scenario: "ai" }
+      ]
+    },
+    {
+      id: "game",
+      title: "游戏平台",
+      items: [
+        { id: "steam", name: "Steam", match: "geosite", value: "steam" },
+        { id: "epicgames", name: "Epic Games", match: "geosite", value: "epicgames" },
+        { id: "playstation", name: "PlayStation", match: "geosite", value: "playstation" },
+        { id: "xbox", name: "Xbox", match: "geosite", value: "xbox" },
+        { id: "nintendo", name: "Nintendo", match: "geosite", value: "nintendo" },
+        { id: "blizzard", name: "Blizzard", match: "geosite", value: "blizzard" }
+      ]
+    },
+    {
+      id: "dev",
+      title: "开发与平台",
+      items: [
+        { id: "github", name: "GitHub", match: "geosite", value: "github" },
+        { id: "docker", name: "Docker", match: "geosite", value: "docker" },
+        { id: "google", name: "Google", match: "geosite", value: "google" },
+        { id: "microsoft", name: "Microsoft", match: "geosite", value: "microsoft" },
+        { id: "apple", name: "Apple", match: "geosite", value: "apple" },
+        { id: "cloudflare", name: "Cloudflare", match: "geosite", value: "cloudflare" }
+      ]
+    }
   ],
 
   userAgents: [

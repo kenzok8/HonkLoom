@@ -143,13 +143,33 @@ def build_notes(version: str, dist_dir: Path | None = None) -> str:
             lines.append(f"- {item}")
         lines.append("")
 
+    pkg_rel = "1"
+    owrt_mk = ROOT / "deploy/openwrt/Makefile"
+    if owrt_mk.exists():
+        for ln in owrt_mk.read_text(encoding="utf-8").splitlines():
+            if ln.startswith("PKG_RELEASE:="):
+                v = ln.split(":=", 1)[1].strip()
+                if v:
+                    pkg_rel = v
+                    break
+
+    openwrt_arches = [
+        "x86_64",
+        "aarch64_generic",
+        "aarch64_cortex-a53",
+        "aarch64_cortex-a72",
+        "aarch64_cortex-a76",
+        "arm_cortex-a7_neon-vfpv4",
+        "arm_cortex-a9",
+    ]
+
     # Compact version & upstream provenance table
     lines.extend([
         "## 📌 版本与上游来源",
         "",
         "| 组件 | 版本 / 来源 |",
         "| :--- | :--- |",
-        f"| **Git Tag / 面板版本** | `{version}` / `{ver}` |",
+        f"| **Git Tag / 面板版本** | `{version}` / `{ver}-r{pkg_rel}` |",
         f"| **Linux 捆绑核心** | [`{core['repo']}`](https://github.com/{core['repo']}) `{core['tag']}` (`{core_sha}`) |",
         f"| **Geo 分流数据库** | [`{geo['repo']}`](https://github.com/{geo['repo']}) `{geo['tag']}` |",
         "",
@@ -163,8 +183,10 @@ def build_notes(version: str, dist_dir: Path | None = None) -> str:
         "",
         "| 架构 | OpenWrt 25.12 (APK) | OpenWrt 24.10 (IPK) |",
         "| :--- | :--- | :--- |",
-        f"| `x86_64` | {dl_link(version, f'honkloom_{ver}-r1_openwrt-25.12_x86_64.apk')} | {dl_link(version, f'honkloom_{ver}-r1_openwrt-24.10_x86_64.ipk')} |",
-        f"| `aarch64_generic` | {dl_link(version, f'honkloom_{ver}-r1_openwrt-25.12_aarch64_generic.apk')} | {dl_link(version, f'honkloom_{ver}-r1_openwrt-24.10_aarch64_generic.ipk')} |",
+        *[
+            f"| `{a}` | {dl_link(version, f'honkloom_{ver}-r{pkg_rel}_openwrt-25.12_{a}.apk')} | {dl_link(version, f'honkloom_{ver}-r{pkg_rel}_openwrt-24.10_{a}.ipk')} |"
+            for a in openwrt_arches
+        ],
         "",
         "## 📦 iStoreOS / Debian / Ubuntu / 通用 Linux",
         "",

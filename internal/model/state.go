@@ -144,7 +144,7 @@ type DNSConfig struct {
 type CustomRule struct {
 	ID       string `json:"id"`
 	Enabled  bool   `json:"enabled"`
-	Match    string `json:"match"`    // domain, suffix, keyword, dip, pname, raw
+	Match    string `json:"match"`    // geosite, domain, suffix, keyword, dip, pname, raw
 	Value    string `json:"value"`    // e.g. openai.com or full dae expression when raw
 	Outbound string `json:"outbound"` // group name, direct, direct(must), block
 	Note     string `json:"note,omitempty"`

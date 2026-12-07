@@ -565,6 +565,10 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 			if val := sanitizeRawLine(r.Value); val != "" {
 				fmt.Fprintf(&b, "    %s\n", val)
 			}
+		case "geosite":
+			if val := strings.TrimSpace(strings.TrimPrefix(sanitizeRuleArg(r.Value), "geosite:")); val != "" {
+				fmt.Fprintf(&b, "    domain(geosite: %s) -> %s\n", val, out)
+			}
 		case "domain":
 			if val := sanitizeRuleArg(r.Value); val != "" {
 				fmt.Fprintf(&b, "    domain(%s) -> %s\n", val, out)
@@ -1237,6 +1241,10 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 		case "raw":
 			if val := sanitizeRawLine(r.Value); val != "" {
 				fmt.Fprintf(&b, "    %s\n", normalizeDaeRawLine(val))
+			}
+		case "geosite":
+			if val := strings.TrimSpace(strings.TrimPrefix(sanitizeRuleArg(r.Value), "geosite:")); val != "" {
+				fmt.Fprintf(&b, "    domain(geosite:%s) -> %s\n", val, out)
 			}
 		case "domain":
 			if val := sanitizeRuleArg(r.Value); val != "" {

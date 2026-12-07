@@ -470,9 +470,17 @@ window.HonkTraffic = (() => {
       </div>`;
   }
 
-  function renderEntityListHTML(items, selectedName, attrName, showFlags, P, extraActionFn) {
+  function renderEntityListHTML(items, selectedName, attrName, showFlags, P, extraActionFn, emptyMeta = null) {
     if (!items || !items.length) {
-      return `<div class="empty-state" style="padding:36px 10px"><p>暂无流量统计</p></div>`;
+      const iconName = emptyMeta?.icon || "barChart";
+      const title = emptyMeta?.title || "暂无流量统计";
+      const sub = emptyMeta?.sub || "产生真实连接后，这里会显示明细列表。";
+      return `
+        <div class="nk-empty-box">
+          ${ico(iconName, 22, "nk-ico-muted")}
+          <div class="nk-empty-title">${esc(title)}</div>
+          <div class="nk-empty-sub">${esc(sub)}</div>
+        </div>`;
     }
     const maxTot = Math.max(1, ...items.map((it) => (it.down || 0) + (it.up || 0)));
     return `<div class="nk-rank-list" style="max-height:330px;overflow-y:auto;padding-right:2px">${items
@@ -652,7 +660,11 @@ window.HonkTraffic = (() => {
           </section>
           <section class="sheet">
             <div class="sheet-head"><span class="section-label" style="color:var(--ink)">规则列表</span><span class="small muted">点击聚焦链路</span></div>
-            ${renderEntityListHTML(rules, ui.chainRuleFilter || ui.selectedRule, "data-sel-rule", false, P)}
+            ${renderEntityListHTML(rules, ui.chainRuleFilter || ui.selectedRule, "data-sel-rule", false, P, null, {
+              icon: "route",
+              title: "暂无规则记录",
+              sub: "命中分流规则后，点击条目可聚焦链路。"
+            })}
           </section>
           <section class="sheet">
             <div class="sheet-head">
@@ -701,7 +713,11 @@ window.HonkTraffic = (() => {
           </section>
           <section class="sheet">
             <div class="sheet-head"><span class="section-label" style="color:var(--ink)">局域网设备</span><span class="small muted">${devices.length} 台</span></div>
-            ${renderEntityListHTML(devices, ui.selectedDevice, "data-sel-device", false, P)}
+            ${renderEntityListHTML(devices, ui.selectedDevice, "data-sel-device", false, P, null, {
+              icon: "monitor",
+              title: "暂无设备记录",
+              sub: "局域网设备产生流量后将自动出现。"
+            })}
           </section>
           <section class="sheet">
             <div class="sheet-head">
@@ -735,7 +751,11 @@ window.HonkTraffic = (() => {
           </section>
           <section class="sheet">
             <div class="sheet-head"><span class="section-label" style="color:var(--ink)">代理节点</span><span class="small muted">${proxies.length} 个</span></div>
-            ${renderEntityListHTML(proxies, ui.selectedProxy, "data-sel-proxy", true, P)}
+            ${renderEntityListHTML(proxies, ui.selectedProxy, "data-sel-proxy", true, P, null, {
+              icon: "server",
+              title: "暂无节点记录",
+              sub: "产生代理出站连接后将显示节点排行。"
+            })}
           </section>
           <section class="sheet">
             <div class="sheet-head">

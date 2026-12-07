@@ -257,3 +257,23 @@ func TestRenderDAEEngineSyntaxAndModes(t *testing.T) {
 		t.Fatalf("unexpected dae direct mode output:\n%s", outDirect.ConfigDAE)
 	}
 }
+
+func TestRenderGeositeServiceCustomRulesHonkAndDAE(t *testing.T) {
+	st := model.DefaultState()
+	st.Nodes = []model.Node{
+		{ID: "n1", Tag: "hk1", Name: "HK 01", Protocol: "vless", URI: "vless://uuid@hk.example.com:443#HK", Region: "HK", Enabled: true},
+	}
+	st.Routing.CustomRules = []model.CustomRule{
+		{ID: "r1", Enabled: true, Match: "geosite", Value: "github", Outbound: "proxy", Note: "GitHub"},
+		{ID: "r2", Enabled: true, Match: "geosite", Value: "geosite:docker", Outbound: "direct", Note: "Docker"},
+	}
+
+	honkOut := RenderWithOptions(st, RenderOptions{Engine: model.EngineHonk, PanelPort: 2027, Mode: "rule"})
+	if !strings.Contains(honkOut.ConfigDAE, "domain(geosite: github) -> proxy") || !strings.Contains(honkOut.ConfigDAE, "domain(geosite: docker) -> direct") {
+		t.Fatalf("missing geosite rules in honk config:\n%s", honkOut.ConfigDAE)
+	}
+	daeOut := RenderWithOptions(st, RenderOptions{Engine: model.EngineDAE, PanelPort: 2027, Mode: "rule"})
+	if !strings.Contains(daeOut.ConfigDAE, "domain(geosite:github) -> proxy") || !strings.Contains(daeOut.ConfigDAE, "domain(geosite:docker) -> direct") {
+		t.Fatalf("missing geosite rules in dae config:\n%s", daeOut.ConfigDAE)
+	}
+}

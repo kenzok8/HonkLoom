@@ -9,7 +9,7 @@ fi
 if [ -f /etc/init.d/honkloom ]; then
 	/etc/init.d/honkloom stop >/dev/null 2>&1 || true
 	/etc/init.d/honkloom disable >/dev/null 2>&1 || true
-	rm -f /etc/init.d/honkloom
+	rm -f /etc/init.d/honkloom /lib/upgrade/keep.d/honkloom
 	rm -f /usr/share/luci/menu.d/luci-app-honkloom.json \
 		/usr/share/rpcd/acl.d/luci-app-honkloom.json \
 		/www/luci-static/resources/view/honkloom/panel.js

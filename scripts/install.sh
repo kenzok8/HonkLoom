@@ -61,11 +61,21 @@ detect_arch() {
 			ARCH="arm64"
 			OWRT_ARCH="aarch64_generic"
 			;;
+		armv7*)
+			ARCH="armv7"
+			OWRT_ARCH="arm_cortex-a7_neon-vfpv4"
+			;;
 		*)
-			echo "错误：暂不支持当前 CPU 架构 $m（当前支持 x86_64 / arm64）。" >&2
+			echo "错误：暂不支持当前 CPU 架构 $m（当前支持 x86_64 / arm64 / armv7）。" >&2
 			exit 1
 			;;
 	esac
+	if [ -f /etc/openwrt_release ]; then
+		distrib_arch="$(sed -n "s/^DISTRIB_ARCH=['\"]\([^'\"]*\)['\"].*/\1/p" /etc/openwrt_release | head -n1)"
+		if [ -n "$distrib_arch" ]; then
+			OWRT_ARCH="$distrib_arch"
+		fi
+	fi
 }
 
 http_get() {
@@ -201,6 +211,12 @@ install -m 0755 "$BIN_SRC" /usr/bin/honkloom
 if [ -f /etc/openwrt_release ]; then
 	echo "[系统检测] 检测到 OpenWrt / iStoreOS，正在安装 procd 服务与 LuCI 入口…"
 	install -m 0755 ./deploy/openwrt/honkloom.init /etc/init.d/honkloom
+	mkdir -p /lib/upgrade/keep.d
+	if [ -f ./deploy/openwrt/honkloom.keep ]; then
+		install -m 0644 ./deploy/openwrt/honkloom.keep /lib/upgrade/keep.d/honkloom
+	else
+		printf '%s\n' '/etc/honkloom' > /lib/upgrade/keep.d/honkloom
+	fi
 	if [ -d /usr/share/luci/menu.d ]; then
 		mkdir -p /usr/share/luci/menu.d /usr/share/rpcd/acl.d /www/luci-static/resources/view/honkloom
 		install -m 0644 ./deploy/openwrt/luci/menu.json /usr/share/luci/menu.d/luci-app-honkloom.json

@@ -175,6 +175,7 @@ def build_tarball(version: str, arch: str, bin_path: Path, bundle: dict[str, byt
         add_bytes(tf, "uninstall.sh", (ROOT / "scripts/uninstall.sh").read_bytes(), 0o755)
         add_bytes(tf, "deploy/honkloom.service", (ROOT / "deploy/honkloom.service").read_bytes(), 0o644)
         add_bytes(tf, "deploy/openwrt/honkloom.init", (ROOT / "deploy/openwrt/honkloom.init").read_bytes(), 0o755)
+        add_bytes(tf, "deploy/openwrt/honkloom.keep", (ROOT / "deploy/openwrt/honkloom.keep").read_bytes(), 0o644)
         add_bytes(tf, "deploy/openwrt/luci/menu.json", (ROOT / "deploy/openwrt/luci/menu.json").read_bytes(), 0o644)
         add_bytes(tf, "deploy/openwrt/luci/acl.json", (ROOT / "deploy/openwrt/luci/acl.json").read_bytes(), 0o644)
         add_bytes(tf, "deploy/openwrt/luci/view.js", (ROOT / "deploy/openwrt/luci/view.js").read_bytes(), 0o644)
@@ -237,6 +238,7 @@ def openwrt_panel_files(bin_path: Path) -> list[tuple[str, bytes, int]]:
     return [
         ("usr/bin/honkloom", bin_path.read_bytes(), 0o755),
         ("etc/init.d/honkloom", (ROOT / "deploy/openwrt/honkloom.init").read_bytes(), 0o755),
+        ("lib/upgrade/keep.d/honkloom", (ROOT / "deploy/openwrt/honkloom.keep").read_bytes(), 0o644),
         ("usr/share/luci/menu.d/luci-app-honkloom.json", (ROOT / "deploy/openwrt/luci/menu.json").read_bytes(), 0o644),
         ("usr/share/rpcd/acl.d/luci-app-honkloom.json", (ROOT / "deploy/openwrt/luci/acl.json").read_bytes(), 0o644),
         ("www/luci-static/resources/view/honkloom/panel.js", (ROOT / "deploy/openwrt/luci/view.js").read_bytes(), 0o644),
@@ -282,6 +284,7 @@ def build_ipk(
     with tarfile.open(fileobj=data_buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tf:
         for d in [
             "./etc", "./etc/init.d", "./etc/honkloom",
+            "./lib", "./lib/upgrade", "./lib/upgrade/keep.d",
             "./usr", "./usr/bin", "./usr/share", "./usr/share/luci", "./usr/share/luci/menu.d",
             "./usr/share/rpcd", "./usr/share/rpcd/acl.d",
             "./www", "./www/luci-static", "./www/luci-static/resources",
@@ -399,6 +402,28 @@ def main() -> None:
     artifacts: list[Path] = []
     feed_files: list[Path] = []
     apk_built = 0
+
+    def emit_openwrt_arches(go_arch: str, bin_path: Path) -> None:
+        nonlocal apk_built
+        for owrt_arch in OPENWRT_FEED_ARCHES[go_arch]:
+            ipk = build_ipk(args.version, go_arch, bin_path, owrt_arch=owrt_arch, pkg_release=pkg_rel)
+            artifacts.append(ipk)
+            apk = build_apk(args.version, go_arch, bin_path, owrt_arch=owrt_arch, pkg_release=pkg_rel)
+            if apk is not None:
+                artifacts.append(apk)
+                apk_built += 1
+
+            if feed_root is not None:
+                ipk_feed = feed_root / "24.10" / owrt_arch / f"honkloom_{ver}-r{pkg_rel}_{owrt_arch}.ipk"
+                ipk_feed.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ipk, ipk_feed)
+                feed_files.append(ipk_feed)
+                if apk is not None:
+                    apk_feed = feed_root / "25.12" / owrt_arch / f"honkloom-{ver}-r{pkg_rel}.apk"
+                    apk_feed.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(apk, apk_feed)
+                    feed_files.append(apk_feed)
+
     for arch in ("amd64", "arm64"):
         bin_path = DIST / f"honkloom-linux-{arch}"
         if not bin_path.exists():
@@ -406,39 +431,17 @@ def main() -> None:
         bundle = load_bundle(arch)
         deb = build_deb(args.version, arch, bin_path, bundle)
         tar = build_tarball(args.version, arch, bin_path, bundle)
-        ipk = build_ipk(args.version, arch, bin_path, pkg_release=pkg_rel)
         panel_tar = build_tarball(args.version, arch, bin_path, None)
         run = build_run_installer(args.version, arch, panel_tar)
         panel_tar.unlink()
-        artifacts.extend([deb, tar, ipk, run])
-        apk = build_apk(args.version, arch, bin_path, pkg_release=pkg_rel)
-        if apk is not None:
-            artifacts.append(apk)
-            apk_built += 1
+        artifacts.extend([deb, tar, run])
+        emit_openwrt_arches(arch, bin_path)
 
-        if feed_root is not None:
-            for owrt_arch in OPENWRT_FEED_ARCHES[arch]:
-                ipk_feed = feed_root / "24.10" / owrt_arch / f"honkloom_{ver}-r{pkg_rel}_{owrt_arch}.ipk"
-                build_ipk(args.version, arch, bin_path, owrt_arch=owrt_arch, out_path=ipk_feed, pkg_release=pkg_rel)
-                feed_files.append(ipk_feed)
-                apk_feed = feed_root / "25.12" / owrt_arch / f"honkloom-{ver}-r{pkg_rel}.apk"
-                built_apk = build_apk(args.version, arch, bin_path, owrt_arch=owrt_arch, out_path=apk_feed, pkg_release=pkg_rel)
-                if built_apk is not None:
-                    feed_files.append(built_apk)
-
-    # OpenWrt 32-bit ARM feed packages (aligned with openwrt-honk's exact 7 supported arches;
+    # OpenWrt 32-bit ARM packages (aligned with openwrt-honk's exact 7 supported arches;
     # Debian/Ubuntu .deb and generic Linux bundles remain amd64/arm64).
-    if feed_root is not None:
-        armv7_bin = DIST / "honkloom-linux-armv7"
-        if armv7_bin.exists():
-            for owrt_arch in OPENWRT_FEED_ARCHES["armv7"]:
-                ipk_feed = feed_root / "24.10" / owrt_arch / f"honkloom_{ver}-r{pkg_rel}_{owrt_arch}.ipk"
-                build_ipk(args.version, "armv7", armv7_bin, owrt_arch=owrt_arch, out_path=ipk_feed, pkg_release=pkg_rel)
-                feed_files.append(ipk_feed)
-                apk_feed = feed_root / "25.12" / owrt_arch / f"honkloom-{ver}-r{pkg_rel}.apk"
-                built_apk = build_apk(args.version, "armv7", armv7_bin, owrt_arch=owrt_arch, out_path=apk_feed, pkg_release=pkg_rel)
-                if built_apk is not None:
-                    feed_files.append(built_apk)
+    armv7_bin = DIST / "honkloom-linux-armv7"
+    if armv7_bin.exists():
+        emit_openwrt_arches("armv7", armv7_bin)
 
     if not artifacts:
         raise SystemExit("No dist/honkloom-linux-* binaries found. Run `make build-all` first.")
