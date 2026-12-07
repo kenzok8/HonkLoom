@@ -24,7 +24,21 @@ var regionRegexMap = map[string]string{
 const infoExcludeRegex = `官网|剩余|流量|套餐|免费|订阅|到期|过期|重置|直连|续费|应急|公告|通知|网址|客服|Expire|Traffic`
 
 func sanitizeQuote(s string) string {
-	return strings.NewReplacer("'", "", "\n", "", "\r", "").Replace(strings.TrimSpace(s))
+	out := strings.NewReplacer("'", "", "\n", "", "\r", "").Replace(strings.TrimSpace(s))
+	return strings.TrimRight(out, `\`)
+}
+
+func sanitizeURIForDAE(s string) string {
+	out := strings.NewReplacer("'", "%27", "\n", "", "\r", "").Replace(strings.TrimSpace(s))
+	return strings.TrimRight(out, `\`)
+}
+
+func sanitizeRuleArg(s string) string {
+	return strings.NewReplacer("'", "", "\n", "", "\r", "", "(", "", ")", "", "{", "", "}", "", "->", "").Replace(strings.TrimSpace(s))
+}
+
+func sanitizeRawLine(s string) string {
+	return strings.NewReplacer("\n", "", "\r", "", "{", "", "}", "").Replace(strings.TrimSpace(s))
 }
 
 func safeIdent(s string) string {
@@ -122,10 +136,14 @@ func MatchNodes(g model.Group, active []model.Node) []model.Node {
 			manualSet[t] = true
 		}
 	}
+	hasOtherFilter := len(subSet) > 0 || len(regSet) > 0 || len(f.IncludeKeywords) > 0 || len(f.ExcludeKeywords) > 0
 	var matched []model.Node
 	for _, n := range active {
-		if len(manualSet) > 0 && (manualSet[n.Tag] || manualSet[n.Name] || manualSet[n.ID]) {
+		if len(manualSet) > 0 && (manualSet[n.ID] || manualSet[n.Tag] || manualSet[n.Name]) {
 			matched = append(matched, n)
+			continue
+		}
+		if len(manualSet) > 0 && !hasOtherFilter {
 			continue
 		}
 		if len(subSet) > 0 && !subSet[n.SubID] {
@@ -320,7 +338,7 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 			if k := model.CanonicalNodeKey(n.URI); k != "" {
 				emittedTagByKey[k] = tag
 			}
-			fmt.Fprintf(&b, "    %s: '%s'\n", tag, sanitizeQuote(n.URI))
+			fmt.Fprintf(&b, "    %s: '%s'\n", tag, sanitizeURIForDAE(n.URI))
 		}
 		b.WriteString("}\n\n")
 	}
@@ -360,18 +378,29 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 		fmt.Fprintf(&b, "    %s {\n", gname)
 
 		if grp.SelectedNode != "" && pol == "selector" {
-			sel := sanitizeQuote(grp.SelectedNode)
+			sel := ""
 			for _, n := range activeNodes {
-				if n.Tag == grp.SelectedNode || n.Name == grp.SelectedNode || n.ID == grp.SelectedNode {
+				if n.ID == grp.SelectedNode {
 					sel = resolveEmittedTag(n)
 					break
 				}
 			}
-			fmt.Fprintf(&b, "        default: '%s'\n", sel)
+			if sel == "" {
+				for _, n := range activeNodes {
+					if n.Tag == grp.SelectedNode || n.Name == grp.SelectedNode {
+						sel = resolveEmittedTag(n)
+						break
+					}
+				}
+			}
+			if sel != "" {
+				fmt.Fprintf(&b, "        default: '%s'\n", sanitizeQuote(sel))
+			}
 		}
 
 		f := grp.Filter
 		hasFilter := len(f.SubIDs) > 0 || len(f.Regions) > 0 || len(f.IncludeKeywords) > 0 || len(f.ExcludeKeywords) > 0 || len(f.ManualNodeTags) > 0
+		hasExplicitScope := len(f.SubIDs) > 0 || len(f.ManualNodeTags) > 0
 		emittedExact := false
 		if hasFilter && len(activeNodes) > 0 {
 			matched := MatchNodes(grp, activeNodes)
@@ -389,9 +418,13 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 					fmt.Fprintf(&b, "        filter: name(%s)\n", strings.Join(names, ", "))
 					emittedExact = true
 				}
+			} else if hasExplicitScope {
+				// Prevent stale SubIDs or ManualNodeTags from broadening to all nodes.
+				b.WriteString("        filter: name('__honkloom_empty__')\n")
+				emittedExact = true
 			}
 		}
-		if !emittedExact {
+		if !emittedExact && len(activeNodes) > 0 {
 			preds := []string{fmt.Sprintf("!name(regex: '%s')", infoExcludeRegex)}
 			if len(grp.Filter.Regions) > 0 {
 				var pats []string
@@ -400,7 +433,7 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 					if p, ok := regionRegexMap[code]; ok {
 						pats = append(pats, p)
 					} else if code != "" && code != "OTHER" {
-						pats = append(pats, sanitizeQuote(code))
+						pats = append(pats, regexp.QuoteMeta(sanitizeQuote(code)))
 					}
 				}
 				if len(pats) > 0 {
@@ -456,7 +489,11 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 	}
 
 	b.WriteString("dns {\n")
-	b.WriteString("    client_subnet: auto\n")
+	cs := sanitizeRuleArg(st.DNS.ClientSubnet)
+	if cs == "" {
+		cs = "auto"
+	}
+	fmt.Fprintf(&b, "    client_subnet: %s\n", cs)
 	b.WriteString("    upstream {\n")
 	fmt.Fprintf(&b, "        default: '%s' -> direct\n", cnDNS)
 	fmt.Fprintf(&b, "        remote: '%s' -> %s\n", osDNS, fallback)
@@ -502,46 +539,6 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 		b.WriteString("    # honkloom:device-routing-end\n")
 	}
 
-	// User custom rules (highest priority after anti-lockout guards)
-	for _, r := range st.Routing.CustomRules {
-		if !r.Enabled || strings.TrimSpace(r.Value) == "" {
-			continue
-		}
-		out := strings.TrimSpace(r.Outbound)
-		if out == "" {
-			out = fallback
-		}
-		val := sanitizeQuote(r.Value)
-		switch r.Match {
-		case "raw":
-			fmt.Fprintf(&b, "    %s\n", val)
-		case "domain":
-			fmt.Fprintf(&b, "    domain(%s) -> %s\n", val, out)
-		case "suffix":
-			fmt.Fprintf(&b, "    domain(suffix: %s) -> %s\n", val, out)
-		case "keyword":
-			fmt.Fprintf(&b, "    domain(keyword: %s) -> %s\n", val, out)
-		case "dip":
-			fmt.Fprintf(&b, "    dip(%s) -> %s\n", val, out)
-		case "pname":
-			fmt.Fprintf(&b, "    pname(%s) -> %s\n", val, out)
-		}
-	}
-
-	// Custom raw routing snippet preserved across UI edits
-	if snip := strings.TrimSpace(st.Routing.RawRoutingSnippet); snip != "" {
-		b.WriteString("    # honkloom:custom-snippet-begin\n")
-		for _, ln := range strings.Split(strings.ReplaceAll(snip, "\r\n", "\n"), "\n") {
-			t := strings.TrimSpace(ln)
-			if t == "" {
-				continue
-			}
-			fmt.Fprintf(&b, "    %s\n", t)
-		}
-		b.WriteString("    # honkloom:custom-snippet-end\n")
-	}
-
-	// Built-in scenario blocks emitted strictly in user-dragged priority order
 	resolveOut := func(candidate, def string) string {
 		c := strings.TrimSpace(candidate)
 		if c == "" {
@@ -556,6 +553,55 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 		}
 		return fallback
 	}
+
+	// User custom rules (highest priority after anti-lockout guards)
+	for _, r := range st.Routing.CustomRules {
+		if !r.Enabled || strings.TrimSpace(r.Value) == "" {
+			continue
+		}
+		out := resolveOut(r.Outbound, fallback)
+		switch r.Match {
+		case "raw":
+			if val := sanitizeRawLine(r.Value); val != "" {
+				fmt.Fprintf(&b, "    %s\n", val)
+			}
+		case "domain":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    domain(%s) -> %s\n", val, out)
+			}
+		case "suffix":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    domain(suffix: %s) -> %s\n", val, out)
+			}
+		case "keyword":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    domain(keyword: %s) -> %s\n", val, out)
+			}
+		case "dip":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    dip(%s) -> %s\n", val, out)
+			}
+		case "pname":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    pname(%s) -> %s\n", val, out)
+			}
+		}
+	}
+
+	// Custom raw routing snippet preserved across UI edits
+	if snip := strings.TrimSpace(st.Routing.RawRoutingSnippet); snip != "" {
+		b.WriteString("    # honkloom:custom-snippet-begin\n")
+		for _, ln := range strings.Split(strings.ReplaceAll(snip, "\r\n", "\n"), "\n") {
+			t := sanitizeRawLine(ln)
+			if t == "" {
+				continue
+			}
+			fmt.Fprintf(&b, "    %s\n", t)
+		}
+		b.WriteString("    # honkloom:custom-snippet-end\n")
+	}
+
+	// Built-in scenario blocks emitted strictly in user-dragged priority order
 	formatDomainItem := func(raw string) string {
 		s := strings.TrimSpace(sanitizeQuote(raw))
 		if s == "" {
@@ -594,7 +640,7 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 			}
 		}
 		for _, ln := range ov.RawLines {
-			t := strings.TrimSpace(ln)
+			t := sanitizeRawLine(ln)
 			if t == "" || strings.HasPrefix(t, "#") {
 				continue
 			}
@@ -970,7 +1016,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 			if k := model.CanonicalNodeKey(n.URI); k != "" {
 				emittedTagByKey[k] = tag
 			}
-			fmt.Fprintf(&b, "    %s: '%s'\n", tag, sanitizeQuote(n.URI))
+			fmt.Fprintf(&b, "    %s: '%s'\n", tag, sanitizeURIForDAE(n.URI))
 		}
 		b.WriteString("}\n\n")
 	}
@@ -1012,9 +1058,17 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 		selectedTag := ""
 		if grp.SelectedNode != "" && (strings.EqualFold(grp.Policy, "selector") || strings.EqualFold(grp.Policy, "select")) {
 			for _, n := range activeNodes {
-				if n.Tag == grp.SelectedNode || n.Name == grp.SelectedNode || n.ID == grp.SelectedNode {
+				if n.ID == grp.SelectedNode {
 					selectedTag = resolveEmittedTag(n)
 					break
+				}
+			}
+			if selectedTag == "" {
+				for _, n := range activeNodes {
+					if n.Tag == grp.SelectedNode || n.Name == grp.SelectedNode {
+						selectedTag = resolveEmittedTag(n)
+						break
+					}
 				}
 			}
 		}
@@ -1028,6 +1082,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 
 		f := grp.Filter
 		hasFilter := len(f.SubIDs) > 0 || len(f.Regions) > 0 || len(f.IncludeKeywords) > 0 || len(f.ExcludeKeywords) > 0 || len(f.ManualNodeTags) > 0
+		hasExplicitScope := len(f.SubIDs) > 0 || len(f.ManualNodeTags) > 0
 		emittedExact := false
 		if hasFilter && len(activeNodes) > 0 {
 			matched := MatchNodes(grp, activeNodes)
@@ -1045,6 +1100,9 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 					fmt.Fprintf(&b, "        filter: name(%s)\n", strings.Join(names, ", "))
 					emittedExact = true
 				}
+			} else if hasExplicitScope {
+				b.WriteString("        filter: name('__honkloom_empty__')\n")
+				emittedExact = true
 			}
 		}
 		if !emittedExact && len(activeNodes) > 0 {
@@ -1056,7 +1114,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 					if p, ok := regionRegexMap[code]; ok {
 						pats = append(pats, p)
 					} else if code != "" && code != "OTHER" {
-						pats = append(pats, sanitizeQuote(code))
+						pats = append(pats, regexp.QuoteMeta(sanitizeQuote(code)))
 					}
 				}
 				if len(pats) > 0 {
@@ -1155,43 +1213,6 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 		return RenderOutput{ConfigDAE: b.String()}
 	}
 
-	for _, r := range st.Routing.CustomRules {
-		if !r.Enabled || strings.TrimSpace(r.Value) == "" {
-			continue
-		}
-		out := normalizeDaeOutbound(r.Outbound)
-		if out == "" {
-			out = fallback
-		}
-		val := sanitizeQuote(r.Value)
-		switch r.Match {
-		case "raw":
-			fmt.Fprintf(&b, "    %s\n", normalizeDaeRawLine(val))
-		case "domain":
-			fmt.Fprintf(&b, "    domain(%s) -> %s\n", val, out)
-		case "suffix":
-			fmt.Fprintf(&b, "    domain(suffix: %s) -> %s\n", val, out)
-		case "keyword":
-			fmt.Fprintf(&b, "    domain(keyword: %s) -> %s\n", val, out)
-		case "dip":
-			fmt.Fprintf(&b, "    dip(%s) -> %s\n", val, out)
-		case "pname":
-			fmt.Fprintf(&b, "    pname(%s) -> %s\n", val, out)
-		}
-	}
-
-	if snip := strings.TrimSpace(st.Routing.RawRoutingSnippet); snip != "" {
-		b.WriteString("    # honkloom:custom-snippet-begin\n")
-		for _, ln := range strings.Split(strings.ReplaceAll(snip, "\r\n", "\n"), "\n") {
-			t := strings.TrimSpace(ln)
-			if t == "" {
-				continue
-			}
-			fmt.Fprintf(&b, "    %s\n", normalizeDaeRawLine(t))
-		}
-		b.WriteString("    # honkloom:custom-snippet-end\n")
-	}
-
 	resolveOut := func(candidate, def string) string {
 		c := normalizeDaeOutbound(candidate)
 		if c == "" {
@@ -1205,6 +1226,51 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 			return id
 		}
 		return fallback
+	}
+
+	for _, r := range st.Routing.CustomRules {
+		if !r.Enabled || strings.TrimSpace(r.Value) == "" {
+			continue
+		}
+		out := resolveOut(r.Outbound, fallback)
+		switch r.Match {
+		case "raw":
+			if val := sanitizeRawLine(r.Value); val != "" {
+				fmt.Fprintf(&b, "    %s\n", normalizeDaeRawLine(val))
+			}
+		case "domain":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    domain(%s) -> %s\n", val, out)
+			}
+		case "suffix":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    domain(suffix: %s) -> %s\n", val, out)
+			}
+		case "keyword":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    domain(keyword: %s) -> %s\n", val, out)
+			}
+		case "dip":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    dip(%s) -> %s\n", val, out)
+			}
+		case "pname":
+			if val := sanitizeRuleArg(r.Value); val != "" {
+				fmt.Fprintf(&b, "    pname(%s) -> %s\n", val, out)
+			}
+		}
+	}
+
+	if snip := strings.TrimSpace(st.Routing.RawRoutingSnippet); snip != "" {
+		b.WriteString("    # honkloom:custom-snippet-begin\n")
+		for _, ln := range strings.Split(strings.ReplaceAll(snip, "\r\n", "\n"), "\n") {
+			t := sanitizeRawLine(ln)
+			if t == "" {
+				continue
+			}
+			fmt.Fprintf(&b, "    %s\n", normalizeDaeRawLine(t))
+		}
+		b.WriteString("    # honkloom:custom-snippet-end\n")
 	}
 	formatDomainItem := func(raw string) string {
 		s := strings.TrimSpace(sanitizeQuote(raw))
@@ -1244,7 +1310,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 			}
 		}
 		for _, ln := range ov.RawLines {
-			t := normalizeDaeRawLine(strings.TrimSpace(ln))
+			t := normalizeDaeRawLine(sanitizeRawLine(ln))
 			if t == "" || strings.HasPrefix(t, "#") {
 				continue
 			}

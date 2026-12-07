@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,7 @@ import (
 )
 
 var (
-	PanelVersion      = "v0.3.0"
+	PanelVersion      = "v0.3.1"
 	DefaultUpdateRepo = "kenzok8/HonkLoom"
 )
 
@@ -73,10 +74,13 @@ type Manager struct {
 	clashSecret  string
 	nativeListen string
 	nativeSecret string
+	nodeMetaMu   sync.RWMutex
 	nodeMeta     map[string]NodeDisplayMeta
 	traffic      *TrafficRing
+	applyMu      sync.Mutex
 
 	// 60s dead-man's switch rollback guard
+	rollbackGen    uint64
 	rollbackTimer  *time.Timer
 	rollbackUntil  time.Time
 	rollbackCancel func()
@@ -273,9 +277,13 @@ func (m *Manager) ConfigureEngine(preferred string) (switched bool) {
 		m.coreBin = m.honkBin
 		m.configPath = m.honkConfig
 	}
-	m.traffic = newTrafficRing(m.mockMode)
+	tr := m.traffic
+	mock := m.mockMode
 	m.appendLogLocked("info", "panel", fmt.Sprintf("代理引擎已切换：%s → %s（核心: %s, 配置: %s）", prev, next, m.coreBin, m.configPath))
 	m.mu.Unlock()
+	if tr != nil {
+		tr.Reset(mock)
+	}
 	return true
 }
 
@@ -300,6 +308,12 @@ func (m *Manager) NativeEndpoint() (string, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.nativeListen, m.nativeSecret
+}
+
+func (m *Manager) ConfigPath() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.configPath
 }
 
 // SetAssetDir points honk-core at geoip.dat / geosite.dat.
@@ -421,26 +435,32 @@ func firstLine(s string) string {
 	return ""
 }
 
-func (m *Manager) validateConfigCmd(cfgPath string) *exec.Cmd {
+func validateConfigCmdFor(engine, coreBin, assetDir, cfgPath string) *exec.Cmd {
 	var cmd *exec.Cmd
-	if m.engine == model.EngineDAE {
-		cmd = exec.Command(m.coreBin, "validate", "-c", cfgPath)
+	if engine == model.EngineDAE {
+		cmd = exec.Command(coreBin, "validate", "-c", cfgPath)
 	} else {
-		cmd = exec.Command(m.coreBin, "config", "validate", "--config", cfgPath)
+		cmd = exec.Command(coreBin, "config", "validate", "--config", cfgPath)
 	}
-	asset := m.assetDir
-	if strings.TrimSpace(asset) == "" {
+	asset := strings.TrimSpace(assetDir)
+	if asset == "" {
 		asset = "/usr/share/v2ray"
 	}
 	cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET="+asset)
 	return cmd
 }
 
-func (m *Manager) coreDisplayName() string {
+func (m *Manager) coreDisplayNameLocked() string {
 	if m.engine == model.EngineDAE {
 		return "dae"
 	}
 	return "honk-core"
+}
+
+func (m *Manager) coreDisplayName() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.coreDisplayNameLocked()
 }
 
 func (m *Manager) ValidateOnly(out compiler.RenderOutput) error {
@@ -451,20 +471,28 @@ func (m *Manager) ValidateOnly(out compiler.RenderOutput) error {
 	m.mu.Lock()
 	cfgPath := m.configPath
 	coreBin := m.coreBin
-	name := m.coreDisplayName()
+	engine := m.engine
+	assetDir := m.assetDir
+	name := m.coreDisplayNameLocked()
 	m.mu.Unlock()
 
 	dir := filepath.Dir(cfgPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmpCfg := cfgPath + ".honkloom.check.dae"
+	tmpFile, err := os.CreateTemp(dir, "config.dae.honkloom.check.*.dae")
+	if err != nil {
+		return err
+	}
+	tmpCfg := tmpFile.Name()
+	_ = tmpFile.Close()
 	if err := os.WriteFile(tmpCfg, []byte(out.ConfigDAE), 0o600); err != nil {
+		_ = os.Remove(tmpCfg)
 		return err
 	}
 	defer os.Remove(tmpCfg)
 	if _, err := exec.LookPath(coreBin); err == nil {
-		cmd := m.validateConfigCmd(tmpCfg)
+		cmd := validateConfigCmdFor(engine, coreBin, assetDir, tmpCfg)
 		if raw, err := cmd.CombinedOutput(); err != nil {
 			m.AppendLog("error", "validator", "配置校验失败: "+strings.TrimSpace(string(raw)))
 			return fmt.Errorf("%s 语法校验失败: %s", name, strings.TrimSpace(string(raw)))
@@ -475,18 +503,27 @@ func (m *Manager) ValidateOnly(out compiler.RenderOutput) error {
 }
 
 func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+
 	m.mu.Lock()
 	cfgPath := m.configPath
 	coreBin := m.coreBin
 	engine := m.engine
-	name := m.coreDisplayName()
+	assetDir := m.assetDir
+	name := m.coreDisplayNameLocked()
 	m.mu.Unlock()
 
 	dir := filepath.Dir(cfgPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmpCfg := cfgPath + ".honkloom.tmp.dae"
+	tmpFile, err := os.CreateTemp(dir, "config.dae.honkloom.tmp.*.dae")
+	if err != nil {
+		return err
+	}
+	tmpCfg := tmpFile.Name()
+	_ = tmpFile.Close()
 
 	var restoreSecrets func()
 	if engine != model.EngineDAE {
@@ -500,6 +537,7 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 			}
 		}
 		if err := os.WriteFile(secretsPath, []byte(out.SecretsDAE), 0o600); err != nil {
+			_ = os.Remove(tmpCfg)
 			return err
 		}
 	} else {
@@ -507,6 +545,7 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 	}
 
 	if err := os.WriteFile(tmpCfg, []byte(out.ConfigDAE), 0o600); err != nil {
+		_ = os.Remove(tmpCfg)
 		restoreSecrets()
 		return err
 	}
@@ -514,7 +553,7 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 
 	if !m.mockMode {
 		if _, err := exec.LookPath(coreBin); err == nil {
-			cmd := m.validateConfigCmd(tmpCfg)
+			cmd := validateConfigCmdFor(engine, coreBin, assetDir, tmpCfg)
 			if raw, err := cmd.CombinedOutput(); err != nil {
 				restoreSecrets()
 				m.AppendLog("error", "compiler", "配置校验失败: "+strings.TrimSpace(string(raw)))
@@ -541,7 +580,7 @@ func (m *Manager) Start() error {
 	if m.mockMode {
 		m.running = true
 		m.startedAt = time.Now()
-		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：" + m.coreDisplayName() + " 已启动"})
+		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：" + m.coreDisplayNameLocked() + " 已启动"})
 		return nil
 	}
 	if err := m.runServiceCmdLocked("start"); err != nil {
@@ -557,7 +596,7 @@ func (m *Manager) Stop() error {
 	defer m.mu.Unlock()
 	if m.mockMode {
 		m.running = false
-		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：" + m.coreDisplayName() + " 已停止"})
+		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：" + m.coreDisplayNameLocked() + " 已停止"})
 		return nil
 	}
 	if err := m.runServiceCmdLocked("stop"); err != nil {
@@ -579,7 +618,7 @@ func (m *Manager) Reload() error {
 	m.mu.Lock()
 	if m.mockMode {
 		m.running = true
-		m.appendLogLocked("info", "core", "模拟模式："+m.coreDisplayName()+" 已热重载")
+		m.appendLogLocked("info", "core", "模拟模式："+m.coreDisplayNameLocked()+" 已热重载")
 		m.mu.Unlock()
 		return nil
 	}
@@ -868,7 +907,7 @@ func (m *Manager) startChildLocked() error {
 	cmd.Env = append(os.Environ(), "DAE_LOCATION_ASSET="+m.assetDir)
 	cmd.Stdout = &logWriter{m: m, level: "info"}
 	cmd.Stderr = &logWriter{m: m, level: "warn"}
-	name := m.coreDisplayName()
+	name := m.coreDisplayNameLocked()
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动 %s 失败: %w", name, err)
 	}
@@ -928,7 +967,10 @@ func (m *Manager) SwitchMode(mode string) error {
 		return nil
 	}
 	payload, _ := json.Marshal(map[string]string{"mode": mode})
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPatch, "http://"+listen+"/configs", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPatch, "http://"+listen+"/configs", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)
@@ -938,6 +980,9 @@ func (m *Manager) SwitchMode(mode string) error {
 		return err
 	}
 	_ = resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("clash API 切换模式失败（HTTP %d）", resp.StatusCode)
+	}
 	return nil
 }
 
@@ -955,7 +1000,10 @@ func (m *Manager) SelectProxy(groupName, nodeName string) error {
 		return nil
 	}
 	payload, _ := json.Marshal(map[string]string{"name": nodeName})
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPut, fmt.Sprintf("http://%s/proxies/%s", listen, groupName), bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, fmt.Sprintf("http://%s/proxies/%s", listen, url.PathEscape(groupName)), bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)
@@ -965,6 +1013,9 @@ func (m *Manager) SelectProxy(groupName, nodeName string) error {
 		return err
 	}
 	_ = resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("clash API 切换出口失败（HTTP %d）", resp.StatusCode)
+	}
 	return nil
 }
 
@@ -972,8 +1023,11 @@ func (m *Manager) SelectProxy(groupName, nodeName string) error {
 func (m *Manager) ArmRollback(seconds int, onExpire func()) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.rollbackGen++
+	gen := m.rollbackGen
 	if m.rollbackTimer != nil {
 		m.rollbackTimer.Stop()
+		m.rollbackTimer = nil
 	}
 	if seconds <= 0 {
 		m.rollbackUntil = time.Time{}
@@ -982,6 +1036,10 @@ func (m *Manager) ArmRollback(seconds int, onExpire func()) {
 	m.rollbackUntil = time.Now().Add(time.Duration(seconds) * time.Second)
 	m.rollbackTimer = time.AfterFunc(time.Duration(seconds)*time.Second, func() {
 		m.mu.Lock()
+		if m.rollbackGen != gen {
+			m.mu.Unlock()
+			return
+		}
 		m.rollbackUntil = time.Time{}
 		m.rollbackTimer = nil
 		m.mu.Unlock()
@@ -995,6 +1053,7 @@ func (m *Manager) ArmRollback(seconds int, onExpire func()) {
 func (m *Manager) ConfirmRollback() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.rollbackGen++
 	if m.rollbackTimer != nil {
 		m.rollbackTimer.Stop()
 		m.rollbackTimer = nil

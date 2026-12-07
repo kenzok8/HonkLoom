@@ -20,6 +20,19 @@ window.HonkTraffic = (() => {
     domainLimit: 10
   };
 
+  let activePanoCleanup = null;
+
+  function closePanorama() {
+    if (typeof activePanoCleanup === "function") {
+      const fn = activePanoCleanup;
+      activePanoCleanup = null;
+      fn();
+    } else {
+      ui.panoOpen = false;
+      document.querySelector("#nk-pano-modal")?.remove();
+    }
+  }
+
   function esc(s) {
     return window.HonkPresets.escapeHTML(s);
   }
@@ -910,10 +923,10 @@ window.HonkTraffic = (() => {
     }
 
     function openPanoramaModal() {
-      document.querySelector("#active-modal")?.remove();
+      closePanorama();
       ui.panoOpen = true;
       const overlay = document.createElement("div");
-      overlay.id = "active-modal";
+      overlay.id = "nk-pano-modal";
       overlay.className = "nk-pano-overlay";
       const renderPano = () => {
         const edgesNow = S.data.traffic?.chainEdges || [];
@@ -937,9 +950,9 @@ window.HonkTraffic = (() => {
         overlay.querySelector("#pano-all-btn")?.addEventListener("click", () => {
           ui.chainRuleFilter = "";
           renderPano();
-          render(root, deps, true);
+          if (S.data.tab === "traffic") render(root, deps, true);
         });
-        overlay.querySelector("#pano-close-btn")?.addEventListener("click", closePano);
+        overlay.querySelector("#pano-close-btn")?.addEventListener("click", closePanorama);
         overlay.querySelectorAll("[data-pano-zoom]").forEach((b) => {
           b.addEventListener("click", () => {
             const act = b.dataset.panoZoom;
@@ -955,17 +968,17 @@ window.HonkTraffic = (() => {
             ui.selectedRule = picked;
             ui.chainRuleFilter = ui.chainRuleFilter === picked ? "" : picked;
             renderPano();
-            render(root, deps, true);
+            if (S.data.tab === "traffic") render(root, deps, true);
           });
         });
       };
-      const onKey = (e) => { if (e.key === "Escape") closePano(); };
-      function closePano() {
+      const onKey = (e) => { if (e.key === "Escape") closePanorama(); };
+      activePanoCleanup = () => {
         ui.panoOpen = false;
         window.removeEventListener("keydown", onKey);
         overlay.remove();
-      }
-      overlay.addEventListener("click", (e) => { if (e.target === overlay) closePano(); });
+      };
+      overlay.addEventListener("click", (e) => { if (e.target === overlay) closePanorama(); });
       window.addEventListener("keydown", onKey);
       document.body.appendChild(overlay);
       renderPano();
@@ -1037,5 +1050,5 @@ window.HonkTraffic = (() => {
     }
   }
 
-  return { render };
+  return { render, closePanorama };
 })();

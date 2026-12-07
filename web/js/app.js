@@ -225,21 +225,20 @@
       .join("");
 
     const ovCollapsed = S.isCollapsed("overviewNodes");
+    const matchesSel = (sel, n) => Boolean(sel) && (sel === n.id || sel === n.tag || sel === n.name);
     const activeNode = matched.length
-      ? matched.find((n) => activeGroup.selectedNode && (activeGroup.selectedNode === n.tag || activeGroup.selectedNode === n.name)) || matched[0]
+      ? matched.find((n) => matchesSel(activeGroup.selectedNode, n)) || matched[0]
       : null;
 
     const nodeTilesHTML = matched.length
       ? matched
-          .map((n, i) => {
-            const isSel = activeGroup.selectedNode
-              ? activeGroup.selectedNode === n.tag || activeGroup.selectedNode === n.name
-              : i === 0;
+          .map((n) => {
+            const isSel = activeNode ? n.id === activeNode.id : false;
             const latText = n.udpOnly ? "UDP" : n.alive && n.latencyMs > 0 ? `${n.latencyMs} ms` : n.latencyMs === 0 ? "超时" : "未测";
             const latCls = n.udpOnly ? "" : n.alive ? (n.latencyMs <= 100 ? "ok" : "warn") : n.latencyMs === 0 ? "err" : "";
             const dispName = P.displayNodeName(n.name || n.tag);
             return `
-              <button class="node-tile ${isSel ? "selected" : ""}" data-select-group="${P.escapeHTML(activeGroup.id)}" data-select-node="${P.escapeHTML(n.tag)}" type="button">
+              <button class="node-tile ${isSel ? "selected" : ""}" data-select-group="${P.escapeHTML(activeGroup.id)}" data-select-node="${P.escapeHTML(n.id || n.tag)}" type="button">
                 <div class="node-tile-left">
                   <span class="radio-mark" aria-hidden="true">${CHECK_SVG}</span>
                   <div class="node-tile-info">
@@ -351,7 +350,7 @@
 
     $("#btn-engine-pill")?.addEventListener("click", () => {
       S.data.settingsSubTab = "advanced";
-      setTab("settings");
+      switchTab("settings");
     });
 
     $("#btn-power-toggle")?.addEventListener("click", async () => {
@@ -367,7 +366,7 @@
             body: JSON.stringify({ mode: btn.dataset.mode })
           });
           S.data.runtime = res.runtime;
-          renderOverview(root);
+          if (S.data.tab === "overview") renderOverview(root);
           S.toast(`已切换至${btn.textContent}模式`);
         } catch (e) {
           S.toast(e.message, "err");
@@ -412,13 +411,14 @@
     $$("[data-select-group]", root).forEach((btn) => {
       btn.addEventListener("click", async () => {
         try {
+          const picked = (S.data.state?.nodes || []).find((n) => n.id === btn.dataset.selectNode || n.tag === btn.dataset.selectNode);
           const res = await S.request("/api/v1/runtime/select", {
             method: "POST",
             body: JSON.stringify({ groupId: btn.dataset.selectGroup, nodeName: btn.dataset.selectNode })
           });
           S.data.state = res.state;
-          S.toast(`出口已切换至 ${btn.dataset.selectNode}`);
-          renderOverview(root);
+          S.toast(`出口已切换至 ${P.displayNodeName(picked?.name || btn.dataset.selectNode)}`);
+          if (S.data.tab === "overview") renderOverview(root);
         } catch (e) {
           S.toast(e.message, "err");
         }
@@ -954,8 +954,17 @@
     $$("[data-sub-del]", container).forEach((b) => {
       b.addEventListener("click", () => {
         const id = b.dataset.subDel;
+        const removedNodeIds = new Set(S.data.state.nodes.filter((n) => n.subId === id).map((n) => n.id));
         S.data.state.subscriptions = S.data.state.subscriptions.filter((s) => s.id !== id);
         S.data.state.nodes = S.data.state.nodes.filter((n) => n.subId !== id);
+        (S.data.state.groups || []).forEach((g) => {
+          if (g.filter && Array.isArray(g.filter.subIds)) {
+            g.filter.subIds = g.filter.subIds.filter((sid) => sid !== id);
+          }
+          if (removedNodeIds.has(g.selectedNode)) {
+            g.selectedNode = "";
+          }
+        });
         S.markDirty();
         S.toast("已移除订阅及关联节点", "warn");
         renderCurrentPage();
@@ -3520,7 +3529,7 @@
           </label>
           <label class="field">
             <span>地区标签</span>
-            <input type="text" id="enode-region" value="${P.escapeHTML(node.region || "OTHER")}" placeholder="如 HK / SG / JP / 家宽" />
+            <input type="text" id="enode-region" value="${P.escapeHTML(!node.regionCustom && node.region === "OTHER" ? "" : (node.region || ""))}" placeholder="留空按名称自动识别，或填 HK / SG / 家宽" />
           </label>
           <label class="field full">
             <span>节点链接（URI）</span>
@@ -3853,6 +3862,7 @@
   }
 
   function switchTab(tab) {
+    window.HonkTraffic?.closePanorama?.();
     S.data.tab = tab;
     renderCurrentPage();
   }
@@ -3937,6 +3947,11 @@
     });
 
     $("#btn-logout")?.addEventListener("click", async () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      window.HonkTraffic?.closePanorama?.();
       await S.logout();
       showAuthGate();
     });
@@ -3999,19 +4014,27 @@
         if (S.data.tab === "overview") renderOverview($("#page-root"));
       });
     if (pollTimer) clearInterval(pollTimer);
+    let polling = false;
     pollTimer = setInterval(async () => {
+      if (polling) return;
+      if (S.data.auth?.enabled && !S.data.auth?.authenticated) return;
+      polling = true;
       try {
         await S.refreshRuntimeOnly();
         renderRailAndOverlays();
-        if (S.data.tab === "traffic" && !$("#active-modal") && document.activeElement?.id !== "tf-domain-search") {
+        const modalOpen = Boolean($("#active-modal") || $("#nk-pano-modal"));
+        if (S.data.tab === "traffic" && !modalOpen && document.activeElement?.id !== "tf-domain-search") {
           const win = S.data.trafficWindow || "30m";
-          S.data.traffic = await S.request(`/api/v1/traffic?window=${encodeURIComponent(win)}`);
-          if (S.data.tab === "traffic" && !$("#active-modal") && document.activeElement?.id !== "tf-domain-search") {
+          const fresh = await S.request(`/api/v1/traffic?window=${encodeURIComponent(win)}`);
+          if (S.data.tab === "traffic" && (S.data.trafficWindow || "30m") === win && !$("#active-modal") && !$("#nk-pano-modal") && document.activeElement?.id !== "tf-domain-search") {
+            S.data.traffic = fresh;
             renderTraffic($("#page-root"));
           }
         }
       } catch {
         // silent background poll
+      } finally {
+        polling = false;
       }
     }, 3000);
   }

@@ -162,15 +162,40 @@ func newTrafficRing(mock bool) *TrafficRing {
 		seenConns:    map[string]connCheckpoint{},
 		daeNodeNames: map[string]string{},
 		proxies:      map[string]*entityAgg{},
-		devices:   map[string]*entityAgg{},
-		rules:     map[string]*entityAgg{},
-		domains:   map[string]*domainAgg{},
-		chains:    map[string]*chainAgg{},
+		devices:      map[string]*entityAgg{},
+		rules:        map[string]*entityAgg{},
+		domains:      map[string]*domainAgg{},
+		chains:       map[string]*chainAgg{},
 	}
 	if mock {
 		seedMockTrafficRing(r)
 	}
 	return r
+}
+
+func (r *TrafficRing) Reset(mock bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.samples = make([]TrafficSample, 0, 240)
+	r.totalDown = 0
+	r.totalUp = 0
+	r.lastRawDown = 0
+	r.lastRawUp = 0
+	r.downBps = 0
+	r.upBps = 0
+	r.lastPollAt = time.Time{}
+	r.activeConns = 0
+	r.totalConns = 0
+	r.seenConns = map[string]connCheckpoint{}
+	r.daeNodeNames = map[string]string{}
+	r.proxies = map[string]*entityAgg{}
+	r.devices = map[string]*entityAgg{}
+	r.rules = map[string]*entityAgg{}
+	r.domains = map[string]*domainAgg{}
+	r.chains = map[string]*chainAgg{}
+	if mock {
+		seedMockTrafficRing(r)
+	}
 }
 
 func seedMockTrafficRing(r *TrafficRing) {
@@ -341,8 +366,8 @@ func (m *Manager) StartTrafficCollector() {
 }
 
 func (m *Manager) SetNodeMeta(meta map[string]NodeDisplayMeta) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.nodeMetaMu.Lock()
+	defer m.nodeMetaMu.Unlock()
 	m.nodeMeta = meta
 }
 
@@ -354,9 +379,9 @@ func (m *Manager) resolveProxyDisplay(raw string) (string, string) {
 	if strings.EqualFold(s, "block") || strings.EqualFold(s, "reject") {
 		return "拦截", ""
 	}
-	m.mu.Lock()
+	m.nodeMetaMu.RLock()
 	meta, ok := m.nodeMeta[s]
-	m.mu.Unlock()
+	m.nodeMetaMu.RUnlock()
 	if ok && strings.TrimSpace(meta.Name) != "" {
 		return meta.Name, meta.Region
 	}
@@ -376,7 +401,7 @@ func classifyRuleLabel(rule, payload, proxy string) string {
 		return "广告 / 拦截"
 	case strings.Contains(low, "geoip:private") || strings.Contains(low, "geosite:private") || strings.Contains(low, "private"):
 		return "局域网直连"
-	case strings.Contains(low, "geosite:cn") || strings.Contains(low, "geoip:cn") || strings.Contains(low, "apple-cn") || strings.Contains(low, "category-ai-cn") || strings.Contains(low, "cn"):
+	case strings.Contains(low, "geosite:cn") || strings.Contains(low, "geoip:cn") || strings.Contains(low, "apple-cn") || strings.Contains(low, "category-ai-cn") || strings.Contains(low, "@cn"):
 		if strings.EqualFold(proxy, "direct") || proxy == "直连" {
 			return "国内直连"
 		}
@@ -394,8 +419,8 @@ func classifyRuleLabel(rule, payload, proxy string) string {
 	if label == "" {
 		label = strings.TrimSpace(rule)
 	}
-	if len(label) > 28 {
-		label = label[:28] + "…"
+	if runes := []rune(label); len(runes) > 28 {
+		label = string(runes[:28]) + "…"
 	}
 	if label == "" {
 		return "默认代理"

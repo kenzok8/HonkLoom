@@ -1,6 +1,9 @@
 package subparser
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParsePayloadRejectsSSRAndFiltersInfo(t *testing.T) {
 	raw := `
@@ -184,6 +187,172 @@ proxy-groups:
 	}
 	if res.Nodes[5].Protocol != "trojan" || !containsAll(res.Nodes[5].URI, "type=ws", "path=%2Ftw", "host=tw.cdn.example.com") {
 		t.Fatalf("unexpected flow-style trojan ws URI: %s", res.Nodes[5].URI)
+	}
+}
+
+func TestParseSingboxJSONNestedTLSAndPortHopping(t *testing.T) {
+	sbJSON := `{
+  "outbounds": [
+    {"type": "direct", "tag": "direct"},
+    {"type": "selector", "tag": "proxy", "outbounds": ["HK-WS-1", "HK-WS-2"]},
+    {
+      "type": "vless",
+      "tag": "🇭🇰 HK-WS-1",
+      "server": "cdn.example.com",
+      "server_port": 443,
+      "uuid": "11111111-1111-1111-1111-111111111111",
+      "tls": {
+        "enabled": true,
+        "server_name": "hk1.example.com",
+        "alpn": ["h2", "http/1.1"],
+        "utls": {"enabled": true, "fingerprint": "chrome"}
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/hk1",
+        "headers": {"Host": "hk1.example.com"}
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "🇭🇰 HK-WS-2",
+      "server": "cdn.example.com",
+      "server_port": 443,
+      "uuid": "11111111-1111-1111-1111-111111111111",
+      "tls": {
+        "enabled": true,
+        "server_name": "hk2.example.com",
+        "reality": {"enabled": true, "public_key": "pubKEY999", "short_id": "1234abcd"},
+        "utls": {"enabled": true, "fingerprint": "firefox"}
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": "hk2grpc"
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "🇯🇵 JP-Hy2-Hop",
+      "server": "jp.example.com",
+      "server_ports": ["20000:30000"],
+      "password": "hy2-secret",
+      "obfs": {"type": "salamander", "password": "obfs-pw"},
+      "tls": {"enabled": true, "server_name": "jp.sni.example.com", "insecure": true}
+    },
+    {
+      "type": "tuic",
+      "tag": "🇸🇬 SG-TUIC",
+      "server": "sg.example.com",
+      "server_port": 8443,
+      "uuid": "22222222-2222-2222-2222-222222222222",
+      "password": "tuic-secret",
+      "congestion_control": "bbr",
+      "udp_relay_mode": "native",
+      "tls": {"enabled": true, "server_name": "sg.sni.example.com", "alpn": ["h3"], "insecure": true}
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "🇺🇸 US-SS-Obfs",
+      "server": "us.example.com",
+      "server_port": 8388,
+      "method": "aes-128-gcm",
+      "password": "ss-secret",
+      "plugin": "obfs-local",
+      "plugin_opts": "obfs=http;obfs-host=bing.com"
+    },
+    {
+      "type": "vmess",
+      "tag": "🇹🇼 TW-VMess",
+      "server": "tw.example.com",
+      "server_port": 443,
+      "uuid": "33333333-3333-3333-3333-333333333333",
+      "security": "aes-128-gcm",
+      "alter_id": 0,
+      "tls": {"enabled": true, "server_name": "tw.sni.example.com"},
+      "transport": {"type": "ws", "path": "/vmess", "headers": {"Host": "tw.sni.example.com"}}
+    },
+    {
+      "type": "socks",
+      "tag": "🇩🇪 DE-Socks",
+      "server": "de.example.com",
+      "server_port": 1080,
+      "username": "u",
+      "password": "p"
+    }
+  ]
+}`
+
+	res := ParsePayload(sbJSON, "sub-sb", "sb")
+	if len(res.Nodes) != 7 {
+		t.Fatalf("expected all 7 sing-box nodes preserved, got %d (skippedInfo=%d, skippedUnsupported=%d): %+v",
+			len(res.Nodes), res.SkippedInfo, res.SkippedUnsupported, res.Nodes)
+	}
+	if !containsAll(res.Nodes[0].URI, "security=tls", "sni=hk1.example.com", "type=ws", "path=%2Fhk1", "host=hk1.example.com", "alpn=h2%2Chttp%2F1.1", "fp=chrome") {
+		t.Fatalf("unexpected sing-box vless ws URI: %s", res.Nodes[0].URI)
+	}
+	if !containsAll(res.Nodes[1].URI, "security=reality", "pbk=pubKEY999", "sid=1234abcd", "type=grpc", "serviceName=hk2grpc", "fp=firefox") {
+		t.Fatalf("unexpected sing-box vless reality URI: %s", res.Nodes[1].URI)
+	}
+	if res.Nodes[2].Port != 20000 || !containsAll(res.Nodes[2].URI, "mport=20000-30000", "obfs=salamander", "obfs-password=obfs-pw", "sni=jp.sni.example.com", "insecure=1") {
+		t.Fatalf("unexpected sing-box hy2 port-hop URI: port=%d uri=%s", res.Nodes[2].Port, res.Nodes[2].URI)
+	}
+	if !containsAll(res.Nodes[3].URI, "congestion_control=bbr", "udp_relay_mode=native", "alpn=h3", "allow_insecure=1") {
+		t.Fatalf("unexpected sing-box tuic URI: %s", res.Nodes[3].URI)
+	}
+	if !containsAll(res.Nodes[4].URI, "plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dbing.com") {
+		t.Fatalf("unexpected sing-box ss plugin_opts URI: %s", res.Nodes[4].URI)
+	}
+	if res.Nodes[5].Protocol != "vmess" {
+		t.Fatalf("expected vmess protocol, got %s", res.Nodes[5].Protocol)
+	}
+	if res.Nodes[6].Protocol != "socks5" || res.Nodes[6].Port != 1080 {
+		t.Fatalf("expected socks5 mapped from sing-box socks, got %+v", res.Nodes[6])
+	}
+
+	// Bare JSON array format
+	arrJSON := `[{"type":"trojan","tag":"🇯🇵 Bare","server":"b.example.com","server_port":443,"password":"pw","tls":{"enabled":true,"server_name":"b.example.com"}}]`
+	arrRes := ParsePayload(arrJSON, "sub-arr", "arr")
+	if len(arrRes.Nodes) != 1 || !containsAll(arrRes.Nodes[0].URI, "sni=b.example.com") {
+		t.Fatalf("expected bare sing-box JSON array parsed, got %+v", arrRes.Nodes)
+	}
+}
+
+func TestAuditFixesCompactClashSSPluginCJKTagsAndRemarks(t *testing.T) {
+	// 1. Compact JSON-in-YAML Clash flow maps without spaces after colons + ports-only Hy2
+	compactYAML := `proxies:
+  - {"name":"🇭🇰 香港 01","type":"vless","server":"1.1.1.1","port":443,"uuid":"11111111-1111-1111-1111-111111111111","tls":true,"servername":"hk.example.com"}
+  - {"name":"🇯🇵 日本 01","type":"vless","server":"2.2.2.2","port":443,"uuid":"11111111-1111-1111-1111-111111111111","tls":true,"servername":"jp.example.com"}
+  - {"name":"🇺🇸 美国 01","type":"hysteria2","server":"3.3.3.3","ports":"20000-30000","password":"pw","sni":"us.example.com"}
+`
+	res := ParsePayload(compactYAML, "sub-c", "c")
+	if len(res.Nodes) != 3 {
+		t.Fatalf("expected 3 compact Clash YAML nodes, got %d: %+v", len(res.Nodes), res.Nodes)
+	}
+	if res.Nodes[0].Tag == res.Nodes[1].Tag || res.Nodes[1].Tag == res.Nodes[2].Tag {
+		t.Fatalf("expected distinct non-colliding CJK node tags, got %q / %q / %q", res.Nodes[0].Tag, res.Nodes[1].Tag, res.Nodes[2].Tag)
+	}
+	if res.Nodes[2].Port != 20000 {
+		t.Fatalf("expected ports-only hy2 port=20000, got %d", res.Nodes[2].Port)
+	}
+
+	// 2. SS ?plugin= with unescaped ';' must not falsely deduplicate, and remarks with '%' / '+' plus VMess AEAD
+	uriList := strings.Join([]string{
+		"ss://YWVzLTEyOC1nY206cGFzcw@relay.example.com:443/?plugin=obfs-local;obfs=http;obfs-host=hk1.cdn.com#香港 50%倍率",
+		"ss://YWVzLTEyOC1nY206cGFzcw@relay.example.com:443/?plugin=obfs-local;obfs=http;obfs-host=sg2.cdn.com#新加坡 Disney+",
+		"vmess://11111111-1111-1111-1111-111111111111@aead.example.com:443?encryption=auto&security=tls&type=ws#VMess-AEAD",
+	}, "\n")
+	uRes := ParsePayload(uriList, "sub-u", "u")
+	if len(uRes.Nodes) != 3 {
+		t.Fatalf("expected all 3 URI nodes preserved (distinct SS plugin + %%/+ remarks + VMess AEAD), got %d: %+v", len(uRes.Nodes), uRes.Nodes)
+	}
+	if uRes.Nodes[0].Name != "香港 50%倍率" {
+		t.Fatalf("expected raw %% remark preserved, got %q", uRes.Nodes[0].Name)
+	}
+	if uRes.Nodes[1].Name != "新加坡 Disney+" {
+		t.Fatalf("expected literal '+' remark preserved, got %q", uRes.Nodes[1].Name)
+	}
+	if uRes.Nodes[2].Protocol != "vmess" || uRes.Nodes[2].Address != "aead.example.com" {
+		t.Fatalf("unexpected VMess AEAD node: %+v", uRes.Nodes[2])
 	}
 }
 

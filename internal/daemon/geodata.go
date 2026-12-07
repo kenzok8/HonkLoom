@@ -44,8 +44,11 @@ func GeoPresetURLs(cfg model.GeoDataConfig) (string, string) {
 }
 
 func (m *Manager) geoAssetDir() string {
-	if strings.TrimSpace(m.assetDir) != "" {
-		return m.assetDir
+	m.mu.Lock()
+	dir := strings.TrimSpace(m.assetDir)
+	m.mu.Unlock()
+	if dir != "" {
+		return dir
 	}
 	return "/usr/share/v2ray"
 }
@@ -127,10 +130,15 @@ func fetchGeoToFile(ctx context.Context, rawURL, tmp string) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 80<<20))
+		const maxGeoBytes = 80 << 20
+		n, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxGeoBytes+1))
 		_ = f.Close()
 		if copyErr != nil {
 			return n, copyErr
+		}
+		if n > maxGeoBytes {
+			_ = os.Remove(tmp)
+			return n, fmt.Errorf("文件超过 80 MB 安全上限")
 		}
 		return n, nil
 	}

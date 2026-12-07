@@ -181,9 +181,13 @@ func FetchAndParse(rawURL, userAgent, subID, subTag string) (ParseResult, error)
 		}
 		return ParseResult{}, fmt.Errorf("订阅服务器返回 HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+	const maxSubBytes = 5 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSubBytes+1))
 	if err != nil {
 		return ParseResult{}, err
+	}
+	if len(body) > maxSubBytes {
+		return ParseResult{}, fmt.Errorf("订阅内容超过 5 MB 限制，已中止解析以防截断丢节点")
 	}
 	res := ParsePayload(string(body), subID, subTag)
 	parseUserInfoHeader(resp.Header.Get("Subscription-Userinfo"), &res)
@@ -222,12 +226,13 @@ func ParsePayload(raw, subID, subTag string) ParseResult {
 	if text == "" {
 		return ParseResult{}
 	}
-	if !strings.Contains(text, "://") && !strings.Contains(text, "proxies:") && !strings.HasPrefix(text, "{") && !isSurgeINI(text) {
+	if !strings.Contains(text, "://") && !strings.Contains(text, "proxies:") && !strings.HasPrefix(text, "{") && !strings.HasPrefix(text, "[") && !isSurgeINI(text) {
 		if dec, ok := safeBase64Decode(text); ok {
-			text = strings.TrimSpace(dec)
+			text = strings.TrimSpace(strings.TrimPrefix(dec, "\xef\xbb\xbf"))
 		}
 	}
-	if strings.HasPrefix(text, "{") && strings.Contains(text, `"outbounds"`) {
+	if (strings.HasPrefix(text, "{") && strings.Contains(text, `"outbounds"`)) ||
+		(strings.HasPrefix(text, "[") && strings.Contains(text, `"server"`)) {
 		return parseSingboxJSON(text, subID, subTag)
 	}
 	if strings.Contains(text, "proxies:") {
@@ -373,6 +378,7 @@ func parseURIList(text, subID, subTag string) ParseResult {
 }
 
 func ParseNodeURI(line, subID, subTag string, seq int) (model.Node, string) {
+	line = strings.TrimSpace(line)
 	sep := strings.Index(line, "://")
 	if sep <= 0 {
 		return model.Node{}, "invalid"
@@ -381,44 +387,63 @@ func ParseNodeURI(line, subID, subTag string, seq int) (model.Node, string) {
 	if !SupportedProtocols[proto] {
 		return model.Node{}, "unsupported"
 	}
-	rest := line[sep+3:]
+
+	// Split #fragment before url.Parse so unescaped '%' in remarks (e.g. "50%倍率") never drops the node.
+	baseLine := line
+	rawFrag := ""
+	if hash := strings.Index(line, "#"); hash >= 0 {
+		baseLine = line[:hash]
+		rawFrag = line[hash+1:]
+	}
+	decodeFrag := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return ""
+		}
+		if unesc, err := url.PathUnescape(raw); err == nil && unesc != "" {
+			return strings.TrimSpace(unesc)
+		}
+		return raw
+	}
+	rest := baseLine[sep+3:]
 
 	if proto == "vmess" {
-		dec, ok := safeBase64Decode(rest)
-		if !ok {
+		if dec, ok := safeBase64Decode(rest); ok {
+			var obj map[string]any
+			if err := json.Unmarshal([]byte(dec), &obj); err == nil {
+				host := fmt.Sprint(obj["add"])
+				port := intVal(obj, "port")
+				if host == "" || host == "<nil>" || port <= 0 || port > 65535 {
+					return model.Node{}, "invalid"
+				}
+				name := strings.TrimSpace(fmt.Sprint(obj["ps"]))
+				if name == "" || name == "<nil>" {
+					name = decodeFrag(rawFrag)
+				}
+				if name == "" {
+					name = fmt.Sprintf("vmess-%d", seq+1)
+				}
+				return buildNode(name, "vmess", host, port, line, subID, subTag), ""
+			}
+		}
+		if !strings.Contains(rest, "@") {
 			return model.Node{}, "invalid"
 		}
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(dec), &obj); err != nil {
-			return model.Node{}, "invalid"
-		}
-		host := fmt.Sprint(obj["add"])
-		port, _ := strconv.Atoi(fmt.Sprint(obj["port"]))
-		if host == "" || host == "<nil>" || port <= 0 || port > 65535 {
-			return model.Node{}, "invalid"
-		}
-		name := strings.TrimSpace(fmt.Sprint(obj["ps"]))
-		if name == "" || name == "<nil>" {
-			name = fmt.Sprintf("vmess-%d", seq+1)
-		}
-		return buildNode(name, "vmess", host, port, line, subID, subTag), ""
 	}
 
-	u, err := url.Parse(line)
+	u, err := url.Parse(baseLine)
 	if err != nil {
 		return model.Node{}, "invalid"
 	}
 	host := u.Hostname()
 	portStr := u.Port()
 	if proto == "ss" && (host == "" || portStr == "") {
-		// Handle legacy ss://<base64(method:pass@host:port)>#name
+		// Handle legacy ss://<base64(method:pass@host:port)>[/?plugin=...]
 		body := rest
-		if hash := strings.Index(body, "#"); hash >= 0 {
-			body = body[:hash]
-		}
 		if q := strings.Index(body, "?"); q >= 0 {
 			body = body[:q]
 		}
+		body = strings.TrimSuffix(body, "/")
 		if dec, ok := safeBase64Decode(body); ok {
 			if at := strings.LastIndex(dec, "@"); at >= 0 {
 				h, p, err := net.SplitHostPort(dec[at+1:])
@@ -436,10 +461,7 @@ func ParseNodeURI(line, subID, subTag string, seq int) (model.Node, string) {
 	if canon == "hy2" {
 		canon = "hysteria2"
 	}
-	name := strings.TrimSpace(u.Fragment)
-	if unesc, err := url.QueryUnescape(name); err == nil && unesc != "" {
-		name = strings.TrimSpace(unesc)
-	}
+	name := decodeFrag(rawFrag)
 	if name == "" {
 		name = fmt.Sprintf("%s-%s:%d", canon, host, port)
 	}
@@ -447,12 +469,26 @@ func ParseNodeURI(line, subID, subTag string, seq int) (model.Node, string) {
 }
 
 func buildNode(name, proto, host string, port int, uri, subID, subTag string) model.Node {
+	id := stableID("n", subID+"|"+uri)
+	region := DetectRegion(name)
 	tag := sanitizeTag(name)
-	if tag == "" {
-		tag = "node"
+	suffix := strings.TrimPrefix(id, "n-")
+	if len(suffix) > 6 {
+		suffix = suffix[:6]
+	}
+	if tag == "" || isAllDigits(tag) {
+		prefix := strings.ToLower(region)
+		if prefix == "" || prefix == "other" {
+			prefix = "n"
+		}
+		if tag != "" {
+			tag = prefix + "_" + tag + "_" + suffix
+		} else {
+			tag = prefix + "_" + suffix
+		}
 	}
 	return model.Node{
-		ID:        stableID("n", subID+"|"+uri),
+		ID:        id,
 		Tag:       tag,
 		Name:      name,
 		Protocol:  proto,
@@ -461,10 +497,22 @@ func buildNode(name, proto, host string, port int, uri, subID, subTag string) mo
 		URI:       uri,
 		SubID:     subID,
 		SubTag:    subTag,
-		Region:    DetectRegion(name),
+		Region:    region,
 		Enabled:   true,
 		LatencyMs: -1,
 	}
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func sanitizeTag(s string) string {
@@ -482,21 +530,32 @@ func sanitizeTag(s string) string {
 }
 
 func parseSingboxJSON(text, subID, subTag string) ParseResult {
-	var doc struct {
-		Outbounds []map[string]any `json:"outbounds"`
-	}
-	if err := json.Unmarshal([]byte(text), &doc); err != nil {
-		return ParseResult{}
+	var outbounds []map[string]any
+	if strings.HasPrefix(text, "[") {
+		if err := json.Unmarshal([]byte(text), &outbounds); err != nil {
+			return ParseResult{}
+		}
+	} else {
+		var doc struct {
+			Outbounds []map[string]any `json:"outbounds"`
+		}
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			return ParseResult{}
+		}
+		outbounds = doc.Outbounds
 	}
 	var res ParseResult
 	seen := map[string]bool{}
-	for idx, ob := range doc.Outbounds {
+	for idx, ob := range outbounds {
 		t := strings.ToLower(strings.TrimSpace(strVal(ob, "type")))
 		if t == "direct" || t == "block" || t == "dns" || t == "selector" || t == "urltest" {
 			continue
 		}
-		if t == "shadowsocks" {
+		switch t {
+		case "shadowsocks":
 			t = "ss"
+		case "socks":
+			t = "socks5"
 		}
 		if !SupportedProtocols[t] {
 			res.SkippedUnsupported++
@@ -511,11 +570,11 @@ func parseSingboxJSON(text, subID, subTag string) ParseResult {
 			continue
 		}
 		host := strVal(ob, "server")
-		port := intVal(ob, "server_port")
+		flat, port := normalizeSingboxOutbound(t, ob)
 		if host == "" || port <= 0 {
 			continue
 		}
-		uri := synthURI(t, name, host, port, ob)
+		uri := synthURI(t, name, host, port, flat)
 		if uri == "" {
 			res.SkippedUnsupported++
 			continue
@@ -528,6 +587,145 @@ func parseSingboxJSON(text, subID, subTag string) ParseResult {
 		res.Nodes = append(res.Nodes, buildNode(name, canonProto(t), host, port, uri, subID, subTag))
 	}
 	return res
+}
+
+// normalizeSingboxOutbound flattens nested sing-box JSON objects (tls, reality, utls,
+// transport, obfs, server_ports) into the key layout consumed by synthURI.
+func normalizeSingboxOutbound(proto string, ob map[string]any) (map[string]any, int) {
+	flat := make(map[string]any, len(ob)+12)
+	for k, v := range ob {
+		flat[strings.ToLower(k)] = v
+	}
+
+	port := intVal(flat, "server_port")
+	if rawPorts, ok := ob["server_ports"]; ok && rawPorts != nil {
+		var ranges []string
+		collect := func(s string) {
+			for _, part := range strings.Split(s, ",") {
+				p := strings.TrimSpace(part)
+				if p == "" {
+					continue
+				}
+				norm := strings.ReplaceAll(p, ":", "-")
+				ranges = append(ranges, norm)
+				if port <= 0 {
+					first := strings.SplitN(norm, "-", 2)[0]
+					if n, err := strconv.Atoi(strings.TrimSpace(first)); err == nil && n > 0 {
+						port = n
+					}
+				}
+			}
+		}
+		switch vp := rawPorts.(type) {
+		case string:
+			collect(vp)
+		case []any:
+			for _, item := range vp {
+				collect(fmt.Sprint(item))
+			}
+		}
+		if len(ranges) > 0 {
+			flat["ports"] = strings.Join(ranges, ",")
+		}
+	}
+
+	if tlsObj, ok := ob["tls"].(map[string]any); ok {
+		enabled := true
+		if ev, hasEnabled := tlsObj["enabled"]; hasEnabled {
+			enabled = strings.EqualFold(strings.TrimSpace(fmt.Sprint(ev)), "true")
+		}
+		if !enabled {
+			flat["tls"] = "false"
+		} else {
+			flat["tls"] = "true"
+			if sn := strVal(tlsObj, "server_name"); sn != "" {
+				flat["sni"] = sn
+				flat["servername"] = sn
+			}
+			if boolVal(tlsObj, "insecure") {
+				flat["insecure"] = "true"
+			}
+			if alpn := strVal(tlsObj, "alpn"); alpn != "" {
+				flat["alpn"] = alpn
+			}
+			if utlsObj, ok := tlsObj["utls"].(map[string]any); ok {
+				if fp := strVal(utlsObj, "fingerprint"); fp != "" {
+					flat["fp"] = fp
+				}
+			}
+			if realObj, ok := tlsObj["reality"].(map[string]any); ok {
+				realEnabled := true
+				if ev, hasEnabled := realObj["enabled"]; hasEnabled {
+					realEnabled = strings.EqualFold(strings.TrimSpace(fmt.Sprint(ev)), "true")
+				}
+				if realEnabled {
+					if pbk := strVal(realObj, "public_key"); pbk != "" {
+						flat["reality-opts.public-key"] = pbk
+					}
+					if sid := strVal(realObj, "short_id"); sid != "" {
+						flat["reality-opts.short-id"] = sid
+					}
+				}
+			}
+		}
+	}
+
+	if trObj, ok := ob["transport"].(map[string]any); ok {
+		if tt := strVal(trObj, "type"); tt != "" {
+			flat["network"] = tt
+		}
+		if path := strVal(trObj, "path"); path != "" {
+			flat["path"] = path
+			flat["ws-opts.path"] = path
+		}
+		if svc := strVal(trObj, "service_name"); svc != "" {
+			flat["grpc-opts.grpc-service-name"] = svc
+		}
+		if h := strVal(trObj, "host"); h != "" {
+			first := strings.TrimSpace(strings.SplitN(h, ",", 2)[0])
+			if first != "" {
+				flat["host"] = first
+				flat["ws-opts.headers.host"] = first
+			}
+		}
+		if hdrs, ok := trObj["headers"].(map[string]any); ok {
+			for hk, hv := range hdrs {
+				if strings.EqualFold(hk, "host") {
+					if hs := formatFlatValue(hv); hs != "" {
+						first := strings.TrimSpace(strings.SplitN(hs, ",", 2)[0])
+						flat["host"] = first
+						flat["ws-opts.headers.host"] = first
+					}
+				}
+			}
+		}
+	}
+
+	if obfsObj, ok := ob["obfs"].(map[string]any); ok {
+		if ot := strVal(obfsObj, "type"); ot != "" {
+			flat["obfs"] = ot
+		}
+		if op := strVal(obfsObj, "password"); op != "" {
+			flat["obfs-password"] = op
+		}
+	}
+
+	if proto == "vmess" {
+		if aid := intVal(flat, "alter_id"); aid > 0 {
+			flat["alterid"] = strconv.Itoa(aid)
+		}
+		if sec := strVal(flat, "security"); sec != "" && strVal(flat, "cipher") == "" {
+			flat["cipher"] = sec
+		}
+	}
+	if cc := strVal(flat, "congestion_control"); cc != "" && strVal(flat, "congestion-controller") == "" {
+		flat["congestion-controller"] = cc
+	}
+	if urm := strVal(flat, "udp_relay_mode"); urm != "" && strVal(flat, "udp-relay-mode") == "" {
+		flat["udp-relay-mode"] = urm
+	}
+
+	return flat, port
 }
 
 // Lightweight zero-dependency Clash YAML proxies parser supporting both flow-style
@@ -578,6 +776,14 @@ func parseClashYAML(text, subID, subTag string) ParseResult {
 		}
 		host := strVal(current, "server")
 		port := intVal(current, "port")
+		if port <= 0 {
+			if portsStr := strVal(current, "ports"); portsStr != "" {
+				first := strings.SplitN(strings.SplitN(portsStr, ",", 2)[0], "-", 2)[0]
+				if n, err := strconv.Atoi(strings.TrimSpace(first)); err == nil && n > 0 {
+					port = n
+				}
+			}
+		}
 		if host != "" && port > 0 {
 			if uri := synthURI(t, name, host, port, current); uri != "" {
 				key := model.CanonicalNodeKey(uri)
@@ -635,7 +841,7 @@ func parseClashYAML(text, subID, subTag string) ParseResult {
 		indent := countYAMLIndent(raw)
 
 		if !inProxies {
-			if strings.HasPrefix(trimmed, "proxies:") && (trimmed == "proxies:" || strings.HasPrefix(strings.TrimSpace(trimmed[len("proxies:"):]), "#")) {
+			if indent == 0 && strings.HasPrefix(trimmed, "proxies:") && (trimmed == "proxies:" || strings.HasPrefix(strings.TrimSpace(trimmed[len("proxies:"):]), "#")) {
 				inProxies = true
 				proxiesIndent = indent
 				itemIndent = -1
@@ -805,15 +1011,49 @@ func parseFlowList(inner string) string {
 	return strings.Join(items, ",")
 }
 
+func flattenJSONMap(prefix string, src map[string]any, dst map[string]any) {
+	for k, v := range src {
+		lk := strings.ToLower(k)
+		full := lk
+		if prefix != "" {
+			full = prefix + "." + lk
+		}
+		switch sub := v.(type) {
+		case map[string]any:
+			flattenJSONMap(full, sub, dst)
+		default:
+			dst[full] = v
+		}
+	}
+}
+
 func parseFlowMap(inner string) map[string]any {
 	out := map[string]any{}
+	// Fast path for valid JSON flow objects (handles compact `"k":"v"` without spaces and \uXXXX escapes).
+	var jsonObj map[string]any
+	if err := json.Unmarshal([]byte("{"+inner+"}"), &jsonObj); err == nil {
+		flattenJSONMap("", jsonObj, out)
+		return out
+	}
+
 	var parts []string
 	var cur strings.Builder
 	depth := 0
 	quote := rune(0)
+	escaped := false
 	for _, r := range inner {
 		switch {
 		case quote != 0:
+			if escaped {
+				escaped = false
+				cur.WriteRune(r)
+				continue
+			}
+			if r == '\\' && quote == '"' {
+				escaped = true
+				cur.WriteRune(r)
+				continue
+			}
 			if r == quote {
 				quote = 0
 			}
@@ -840,7 +1080,7 @@ func parseFlowMap(inner string) map[string]any {
 		parts = append(parts, cur.String())
 	}
 	for _, p := range parts {
-		if k, v, ok := splitYAMLKVRaw(p); ok {
+		if k, v, ok := splitYAMLKVFlow(p); ok {
 			lk := strings.ToLower(k)
 			if strings.HasPrefix(v, "{") && strings.HasSuffix(v, "}") {
 				for sk, sv := range parseFlowMap(v[1 : len(v)-1]) {
@@ -854,6 +1094,42 @@ func parseFlowMap(inner string) map[string]any {
 		}
 	}
 	return out
+}
+
+func splitYAMLKVFlow(s string) (string, string, bool) {
+	if k, v, ok := splitYAMLKVRaw(s); ok {
+		return k, v, true
+	}
+	// In YAML flow context, allow compact key:value without trailing space (e.g. "name":"HK" or port:443).
+	s = strings.TrimSpace(s)
+	quote := rune(0)
+	escaped := false
+	for i, r := range s {
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' && quote == '"' {
+				escaped = true
+				continue
+			}
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			continue
+		}
+		if r == ':' && i > 0 {
+			k := unquoteYAML(s[:i])
+			v := strings.TrimSpace(s[i+1:])
+			return k, v, k != ""
+		}
+	}
+	return "", "", false
 }
 
 func splitYAMLKVRaw(s string) (string, string, bool) {
@@ -891,20 +1167,65 @@ func canonProto(t string) string {
 	return t
 }
 
+func formatFlatValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case []string:
+		parts := make([]string, 0, len(x))
+		for _, item := range x {
+			if s := strings.TrimSpace(item); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, ",")
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, item := range x {
+			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" && s != "<nil>" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, ",")
+	case map[string]any:
+		return ""
+	default:
+		s := strings.TrimSpace(fmt.Sprint(v))
+		if s == "<nil>" {
+			return ""
+		}
+		return s
+	}
+}
+
 func strVal(m map[string]any, key string) string {
 	v, ok := m[key]
 	if !ok || v == nil {
 		return ""
 	}
-	s := strings.TrimSpace(fmt.Sprint(v))
-	if s == "<nil>" {
-		return ""
-	}
-	return s
+	return formatFlatValue(v)
 }
 
 func intVal(m map[string]any, key string) int {
-	s := strVal(m, key)
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case float64:
+		return int(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return int(n)
+	}
+	s := formatFlatValue(v)
 	n, _ := strconv.Atoi(s)
 	return n
 }
@@ -928,7 +1249,7 @@ func boolVal(m map[string]any, keys ...string) bool {
 
 func synthURI(proto, name, host string, port int, m map[string]any) string {
 	hp := hostPort(host, port)
-	frag := url.QueryEscape(name)
+	frag := url.PathEscape(name)
 	netType := strings.ToLower(firstNonEmpty(strVal(m, "network"), strVal(m, "transport.type")))
 	wsPath := firstNonEmpty(strVal(m, "ws-opts.path"), strVal(m, "ws-path"), strVal(m, "h2-opts.path"), strVal(m, "http-opts.path"), strVal(m, "path"))
 	wsHost := firstNonEmpty(strVal(m, "ws-opts.headers.host"), strVal(m, "ws-headers.host"), strVal(m, "h2-opts.host"), strVal(m, "http-opts.headers.host"), strVal(m, "host"))
@@ -948,25 +1269,29 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 		if plugin := strVal(m, "plugin"); plugin != "" {
 			var opts []string
 			opts = append(opts, plugin)
-			if mode := firstNonEmpty(strVal(m, "plugin-opts.mode"), strVal(m, "obfs")); mode != "" {
-				if strings.Contains(plugin, "obfs") {
-					opts = append(opts, "obfs="+mode)
-				} else {
-					opts = append(opts, "mode="+mode)
+			if rawOpts := strVal(m, "plugin_opts"); rawOpts != "" {
+				opts = append(opts, rawOpts)
+			} else {
+				if mode := firstNonEmpty(strVal(m, "plugin-opts.mode"), strVal(m, "obfs")); mode != "" {
+					if strings.Contains(plugin, "obfs") {
+						opts = append(opts, "obfs="+mode)
+					} else {
+						opts = append(opts, "mode="+mode)
+					}
 				}
-			}
-			if ph := firstNonEmpty(strVal(m, "plugin-opts.host"), strVal(m, "obfs-host")); ph != "" {
-				if strings.Contains(plugin, "obfs") {
-					opts = append(opts, "obfs-host="+ph)
-				} else {
-					opts = append(opts, "host="+ph)
+				if ph := firstNonEmpty(strVal(m, "plugin-opts.host"), strVal(m, "obfs-host")); ph != "" {
+					if strings.Contains(plugin, "obfs") {
+						opts = append(opts, "obfs-host="+ph)
+					} else {
+						opts = append(opts, "host="+ph)
+					}
 				}
-			}
-			if pp := strVal(m, "plugin-opts.path"); pp != "" {
-				opts = append(opts, "path="+pp)
-			}
-			if boolVal(m, "plugin-opts.tls") {
-				opts = append(opts, "tls")
+				if pp := strVal(m, "plugin-opts.path"); pp != "" {
+					opts = append(opts, "path="+pp)
+				}
+				if boolVal(m, "plugin-opts.tls") {
+					opts = append(opts, "tls")
+				}
 			}
 			q := url.Values{}
 			q.Set("plugin", strings.Join(opts, ";"))
@@ -1004,9 +1329,9 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 			q.Set("allowInsecure", "1")
 		}
 		if enc := q.Encode(); enc != "" {
-			return fmt.Sprintf("trojan://%s@%s?%s#%s", url.QueryEscape(pass), hp, enc, frag)
+			return fmt.Sprintf("trojan://%s@%s?%s#%s", url.PathEscape(pass), hp, enc, frag)
 		}
-		return fmt.Sprintf("trojan://%s@%s#%s", url.QueryEscape(pass), hp, frag)
+		return fmt.Sprintf("trojan://%s@%s#%s", url.PathEscape(pass), hp, frag)
 	case "vless":
 		uuid := strVal(m, "uuid")
 		if uuid == "" {
@@ -1041,7 +1366,7 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 			if sni != "" {
 				q.Set("sni", sni)
 			}
-		} else if boolVal(m, "tls") || sni != "" {
+		} else if !strings.EqualFold(strVal(m, "tls"), "false") && (boolVal(m, "tls") || sni != "") {
 			q.Set("security", "tls")
 			if sni != "" {
 				q.Set("sni", sni)
@@ -1056,7 +1381,7 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 		if insecure {
 			q.Set("allowInsecure", "1")
 		}
-		return fmt.Sprintf("vless://%s@%s?%s#%s", url.QueryEscape(uuid), hp, q.Encode(), frag)
+		return fmt.Sprintf("vless://%s@%s?%s#%s", url.PathEscape(uuid), hp, q.Encode(), frag)
 	case "vmess":
 		uuid := strVal(m, "uuid")
 		if uuid == "" {
@@ -1112,9 +1437,9 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 			q.Set("insecure", "1")
 		}
 		if enc := q.Encode(); enc != "" {
-			return fmt.Sprintf("hysteria2://%s@%s?%s#%s", url.QueryEscape(pass), hp, enc, frag)
+			return fmt.Sprintf("hysteria2://%s@%s?%s#%s", url.PathEscape(pass), hp, enc, frag)
 		}
-		return fmt.Sprintf("hysteria2://%s@%s#%s", url.QueryEscape(pass), hp, frag)
+		return fmt.Sprintf("hysteria2://%s@%s#%s", url.PathEscape(pass), hp, frag)
 	case "tuic":
 		uuid, pass := strVal(m, "uuid"), strVal(m, "password")
 		if uuid == "" || pass == "" {
@@ -1137,9 +1462,9 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 			q.Set("allow_insecure", "1")
 		}
 		if enc := q.Encode(); enc != "" {
-			return fmt.Sprintf("tuic://%s:%s@%s?%s#%s", url.QueryEscape(uuid), url.QueryEscape(pass), hp, enc, frag)
+			return fmt.Sprintf("tuic://%s:%s@%s?%s#%s", url.PathEscape(uuid), url.PathEscape(pass), hp, enc, frag)
 		}
-		return fmt.Sprintf("tuic://%s:%s@%s#%s", url.QueryEscape(uuid), url.QueryEscape(pass), hp, frag)
+		return fmt.Sprintf("tuic://%s:%s@%s#%s", url.PathEscape(uuid), url.PathEscape(pass), hp, frag)
 	case "anytls":
 		pass := strVal(m, "password")
 		if pass == "" {
@@ -1156,9 +1481,9 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 			q.Set("insecure", "1")
 		}
 		if enc := q.Encode(); enc != "" {
-			return fmt.Sprintf("anytls://%s@%s?%s#%s", url.QueryEscape(pass), hp, enc, frag)
+			return fmt.Sprintf("anytls://%s@%s?%s#%s", url.PathEscape(pass), hp, enc, frag)
 		}
-		return fmt.Sprintf("anytls://%s@%s#%s", url.QueryEscape(pass), hp, frag)
+		return fmt.Sprintf("anytls://%s@%s#%s", url.PathEscape(pass), hp, frag)
 	case "juicity":
 		uuid, pass := strVal(m, "uuid"), strVal(m, "password")
 		if uuid == "" || pass == "" {
@@ -1172,13 +1497,13 @@ func synthURI(proto, name, host string, port int, m map[string]any) string {
 			q.Set("allow_insecure", "1")
 		}
 		if enc := q.Encode(); enc != "" {
-			return fmt.Sprintf("juicity://%s:%s@%s?%s#%s", url.QueryEscape(uuid), url.QueryEscape(pass), hp, enc, frag)
+			return fmt.Sprintf("juicity://%s:%s@%s?%s#%s", url.PathEscape(uuid), url.PathEscape(pass), hp, enc, frag)
 		}
-		return fmt.Sprintf("juicity://%s:%s@%s#%s", url.QueryEscape(uuid), url.QueryEscape(pass), hp, frag)
+		return fmt.Sprintf("juicity://%s:%s@%s#%s", url.PathEscape(uuid), url.PathEscape(pass), hp, frag)
 	case "socks5":
 		auth := ""
 		if u, p := strVal(m, "username"), strVal(m, "password"); u != "" || p != "" {
-			auth = url.QueryEscape(u) + ":" + url.QueryEscape(p) + "@"
+			auth = url.PathEscape(u) + ":" + url.PathEscape(p) + "@"
 		}
 		return fmt.Sprintf("socks5://%s%s#%s", auth, hp, frag)
 	default:

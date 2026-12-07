@@ -8,6 +8,7 @@ Type=simple
 ExecStart=/usr/bin/honkloom -listen 0.0.0.0:2027 -data /etc/honkloom -config /etc/honk/config.dae -core /usr/bin/honk-core -assets /usr/share/honkloom/geo
 Restart=on-failure
 RestartSec=3
+KillMode=process
 LimitNOFILE=65536
 
 [Install]

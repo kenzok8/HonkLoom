@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"honkloom/internal/model"
@@ -527,13 +529,16 @@ func (m *Manager) upgradeOpenWrt(ctx context.Context, platform, target string) (
 			}, nil
 		}
 		if target == "panel" {
-			var cmdLine string
-			if platform == "openwrt-apk" {
-				cmdLine = fmt.Sprintf("sleep 1; apk add --upgrade honkloom=%s >/tmp/honkloom-upgrade.log 2>&1; /etc/init.d/honkloom restart >>/tmp/honkloom-upgrade.log 2>&1", cand)
-			} else {
-				cmdLine = "sleep 1; opkg upgrade honkloom >/tmp/honkloom-upgrade.log 2>&1; /etc/init.d/honkloom restart >>/tmp/honkloom-upgrade.log 2>&1"
+			if !safePkgVerRe.MatchString(cand) {
+				return UpgradeResult{}, fmt.Errorf("软件源返回异常版本号：%q", cand)
 			}
-			if err := startDetachedShell(cmdLine); err != nil {
+			var err error
+			if platform == "openwrt-apk" {
+				err = startDetachedShell(`sleep 1; apk add --upgrade "honkloom=$1" >/tmp/honkloom-upgrade.log 2>&1; /etc/init.d/honkloom restart >>/tmp/honkloom-upgrade.log 2>&1`, cand)
+			} else {
+				err = startDetachedShell(`sleep 1; opkg upgrade honkloom >/tmp/honkloom-upgrade.log 2>&1; /etc/init.d/honkloom restart >>/tmp/honkloom-upgrade.log 2>&1`)
+			}
+			if err != nil {
 				return UpgradeResult{}, err
 			}
 			m.AppendLog("info", "updater", fmt.Sprintf("已通过软件源触发 honkloom 升级（%s → %s）", inst, cand))
@@ -626,14 +631,18 @@ func (m *Manager) upgradePanelFromRelease(ctx context.Context, platform string) 
 		return UpgradeResult{}, err
 	}
 
-	var cmdLine string
+	var script string
+	var scriptArgs []string
 	switch mode {
 	case "apk":
-		cmdLine = fmt.Sprintf("sleep 1; apk add --allow-untrusted %q >/tmp/honkloom-upgrade.log 2>&1; rm -rf %q; /etc/init.d/honkloom restart >>/tmp/honkloom-upgrade.log 2>&1", assetPath, tmpDir)
+		script = `sleep 1; apk add --allow-untrusted "$1" >/tmp/honkloom-upgrade.log 2>&1; rm -rf "$2"; /etc/init.d/honkloom restart >>/tmp/honkloom-upgrade.log 2>&1`
+		scriptArgs = []string{assetPath, tmpDir}
 	case "ipk":
-		cmdLine = fmt.Sprintf("sleep 1; opkg install --force-reinstall %q >/tmp/honkloom-upgrade.log 2>&1; rm -rf %q; /etc/init.d/honkloom restart >>/tmp/honkloom-upgrade.log 2>&1", assetPath, tmpDir)
+		script = `sleep 1; opkg install --force-reinstall "$1" >/tmp/honkloom-upgrade.log 2>&1; rm -rf "$2"; /etc/init.d/honkloom restart >>/tmp/honkloom-upgrade.log 2>&1`
+		scriptArgs = []string{assetPath, tmpDir}
 	case "deb":
-		cmdLine = fmt.Sprintf("sleep 1; dpkg -i %q >/tmp/honkloom-upgrade.log 2>&1; rm -rf %q; systemctl restart honkloom >>/tmp/honkloom-upgrade.log 2>&1 || true", assetPath, tmpDir)
+		script = `sleep 1; dpkg -i "$1" >/tmp/honkloom-upgrade.log 2>&1; rm -rf "$2"; systemctl restart honkloom >>/tmp/honkloom-upgrade.log 2>&1 || true`
+		scriptArgs = []string{assetPath, tmpDir}
 	case "tar":
 		binPath, err := extractHonkloomFromTarGz(assetPath, tmpDir)
 		if err != nil {
@@ -644,13 +653,15 @@ func (m *Manager) upgradePanelFromRelease(ctx context.Context, platform string) 
 		if err != nil || strings.TrimSpace(targetBin) == "" {
 			targetBin = "/usr/bin/honkloom"
 		}
-		cmdLine = fmt.Sprintf("sleep 1; install -m 0755 %q %q >/tmp/honkloom-upgrade.log 2>&1; rm -rf %q; (systemctl restart honkloom || /etc/init.d/honkloom restart) >>/tmp/honkloom-upgrade.log 2>&1 || true", binPath, targetBin, tmpDir)
+		stagedBin := filepath.Join(filepath.Dir(targetBin), ".honkloom.upgrade.tmp")
+		script = `sleep 1; cp "$1" "$2" >/tmp/honkloom-upgrade.log 2>&1 && chmod 0755 "$2" && mv -f "$2" "$3" >>/tmp/honkloom-upgrade.log 2>&1; rm -rf "$4"; (systemctl restart honkloom || /etc/init.d/honkloom restart) >>/tmp/honkloom-upgrade.log 2>&1 || true`
+		scriptArgs = []string{binPath, stagedBin, targetBin, tmpDir}
 	default:
 		_ = os.RemoveAll(tmpDir)
 		return UpgradeResult{}, fmt.Errorf("不支持的安装包类型：%s", mode)
 	}
 
-	if err := startDetachedShell(cmdLine); err != nil {
+	if err := startDetachedShell(script, scriptArgs...); err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return UpgradeResult{}, err
 	}
@@ -663,16 +674,28 @@ func (m *Manager) upgradePanelFromRelease(ctx context.Context, platform string) 
 	}, nil
 }
 
+var (
+	safeAssetNameRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
+	safePkgVerRe    = regexp.MustCompile(`^[A-Za-z0-9._+~:-]+$`)
+)
+
 func selectReleaseAsset(sumsText, platform, goarch string) (name, hash, mode string) {
 	entries := map[string]string{}
 	for _, raw := range strings.Split(strings.ReplaceAll(sumsText, "\r\n", "\n"), "\n") {
 		fields := strings.Fields(raw)
 		if len(fields) >= 2 {
-			entries[fields[1]] = strings.ToLower(fields[0])
+			fn := strings.TrimPrefix(fields[1], "*")
+			if filepath.Base(fn) != fn || !safeAssetNameRe.MatchString(fn) || strings.Contains(fn, "..") {
+				continue
+			}
+			entries[fn] = strings.ToLower(fields[0])
 		}
 	}
-	owrtArch := "x86_64"
-	if goarch == "arm64" {
+	owrtArch := ""
+	switch goarch {
+	case "amd64":
+		owrtArch = "x86_64"
+	case "arm64":
 		owrtArch = "aarch64_generic"
 	}
 	findMatch := func(prefix, suffix string) (string, string) {
@@ -685,12 +708,16 @@ func selectReleaseAsset(sumsText, platform, goarch string) (name, hash, mode str
 	}
 	switch platform {
 	case "openwrt-apk":
-		if f, h := findMatch("honkloom_", "_openwrt-25.12_"+owrtArch+".apk"); f != "" {
-			return f, h, "apk"
+		if owrtArch != "" {
+			if f, h := findMatch("honkloom_", "_openwrt-25.12_"+owrtArch+".apk"); f != "" {
+				return f, h, "apk"
+			}
 		}
 	case "openwrt-opkg":
-		if f, h := findMatch("honkloom_", "_openwrt-24.10_"+owrtArch+".ipk"); f != "" {
-			return f, h, "ipk"
+		if owrtArch != "" {
+			if f, h := findMatch("honkloom_", "_openwrt-24.10_"+owrtArch+".ipk"); f != "" {
+				return f, h, "ipk"
+			}
 		}
 	case "debian":
 		if f, h := findMatch("honkloom_", "_"+goarch+".deb"); f != "" {
@@ -761,11 +788,15 @@ func extractHonkloomFromTarGz(tgzPath, dstDir string) (string, error) {
 	return "", fmt.Errorf("压缩包中未找到 honkloom 二进制文件")
 }
 
-func startDetachedShell(script string) error {
-	cmd := exec.Command("sh", "-c", script)
+func startDetachedShell(script string, args ...string) error {
+	argv := make([]string, 0, len(args)+3)
+	argv = append(argv, "-c", script, "_")
+	argv = append(argv, args...)
+	cmd := exec.Command("sh", argv...)
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return cmd.Start()
 }
 

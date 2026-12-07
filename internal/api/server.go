@@ -311,6 +311,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
 	if c, err := r.Cookie("honkloom_session"); err == nil {
 		s.mu.Lock()
 		delete(s.sessions, c.Value)
@@ -357,8 +361,12 @@ func (s *Server) handleAuthSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		s.state.Auth.Username = strings.TrimSpace(req.Username)
 		s.state.Auth.Enabled = true
+		if len(req.Password) > 0 {
+			s.sessions = map[string]time.Time{}
+		}
 	} else {
 		s.state.Auth.Enabled = false
+		s.sessions = map[string]time.Time{}
 	}
 	s.bumpRevisionLocked()
 	_ = s.persistLocked()
@@ -367,23 +375,34 @@ func (s *Server) handleAuthSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	st := s.sanitizedStateLocked()
+	engPref := model.NormalizeEngine(s.state.Global.Engine)
 	s.mu.RUnlock()
-	if model.NormalizeEngine(st.Global.Engine) == model.EngineAuto {
+	if engPref == model.EngineAuto {
 		s.mgr.ConfigureEngine(model.EngineAuto)
 	}
 	eng := s.mgr.Engine()
+	s.mu.RLock()
+	st := s.sanitizedStateLocked()
 	active := compiler.EnabledNodesForEngine(st, eng)
 	groupMatches := map[string][]model.Node{}
 	for _, g := range st.Groups {
 		groupMatches[g.ID] = compiler.MatchNodes(g, active)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"state":        st,
 		"runtime":      s.mgr.Status(),
 		"doctor":       daemon.RunDoctorForEngine(s.mockMode, eng, s.mgr.CoreBin()),
 		"groupMatches": groupMatches,
-	})
+	}
+	raw, err := json.Marshal(payload)
+	s.mu.RUnlock()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func (s *Server) handleSaveState(w http.ResponseWriter, r *http.Request) {
@@ -459,6 +478,10 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	wasRunning := s.mgr.Status().Running
+	cfgPath := s.mgr.ConfigPath()
+	prevDiskCfg, prevDiskErr := os.ReadFile(cfgPath)
+	prevDiskSecrets, _ := os.ReadFile(filepath.Join(filepath.Dir(cfgPath), "secrets.dae"))
+
 	if err := s.mgr.ValidateAndWrite(out); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -487,16 +510,35 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	stCopy := s.sanitizedStateLocked()
 	s.mu.Unlock()
 
-	if wasRunning && req.GuardSeconds > 0 && prevSnap != nil {
+	rollbackCfg := ""
+	rollbackSec := out.SecretsDAE
+	if prevDiskErr == nil && len(prevDiskCfg) > 0 {
+		rollbackCfg = string(prevDiskCfg)
+		if len(prevDiskSecrets) > 0 {
+			rollbackSec = string(prevDiskSecrets)
+		}
+	} else if prevSnap != nil {
+		rollbackCfg = prevSnap.ConfigDAE
+	}
+	if wasRunning && req.GuardSeconds > 0 && rollbackCfg != "" {
 		s.mgr.ArmRollback(req.GuardSeconds, func() {
-			_ = s.mgr.ValidateAndWrite(compiler.RenderOutput{ConfigDAE: prevSnap.ConfigDAE, SecretsDAE: prevOut.SecretsDAE})
-			_ = s.mgr.Restart()
+			if err := s.mgr.ValidateAndWrite(compiler.RenderOutput{ConfigDAE: rollbackCfg, SecretsDAE: rollbackSec}); err != nil {
+				s.mgr.AppendLog("error", "rollback", "自动回滚写入失败: "+err.Error())
+				return
+			}
+			if err := s.mgr.Restart(); err != nil {
+				s.mgr.AppendLog("error", "rollback", "自动回滚重启核心失败: "+err.Error())
+			}
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarted": wasRunning, "state": stCopy, "runtime": s.mgr.Status()})
 }
 
 func (s *Server) handleConfirmRollback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
 	s.mgr.ConfirmRollback()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "runtime": s.mgr.Status()})
 }
@@ -532,6 +574,10 @@ func (s *Server) handleRuntimeAction(action string) http.HandlerFunc {
 }
 
 func (s *Server) handleSwitchMode(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
 	var req struct {
 		Mode string `json:"mode"`
 	}
@@ -563,6 +609,10 @@ func (s *Server) handleSwitchMode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSelectProxy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
 	var req struct {
 		GroupID  string `json:"groupId"`
 		NodeName string `json:"nodeName"`
@@ -571,8 +621,21 @@ func (s *Server) handleSelectProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	eng := s.mgr.Engine()
 	s.mu.Lock()
 	var gName string
+	emittedNodeTag := req.NodeName
+	if req.NodeName != "" {
+		tagMap := compiler.BuildEmittedTagMap(s.state, eng)
+		for _, n := range s.state.Nodes {
+			if n.ID == req.NodeName || n.Tag == req.NodeName || n.Name == req.NodeName {
+				if t := tagMap[n.ID]; t != "" {
+					emittedNodeTag = t
+				}
+				break
+			}
+		}
+	}
 	for i := range s.state.Groups {
 		if s.state.Groups[i].ID == req.GroupID || s.state.Groups[i].Name == req.GroupID {
 			s.state.Groups[i].SelectedNode = req.NodeName
@@ -588,9 +651,9 @@ func (s *Server) handleSelectProxy(w http.ResponseWriter, r *http.Request) {
 	stCopy := s.sanitizedStateLocked()
 	s.mu.Unlock()
 
-	if gName != "" && req.NodeName != "" {
-		_ = s.mgr.SelectProxy(gName, req.NodeName)
-		if s.mgr.Engine() == model.EngineDAE && !s.mockMode && s.mgr.Status().Running {
+	if gName != "" && emittedNodeTag != "" {
+		_ = s.mgr.SelectProxy(gName, emittedNodeTag)
+		if eng == model.EngineDAE && !s.mockMode && s.mgr.Status().Running {
 			s.mu.RLock()
 			out := s.renderForCurrentEngine(s.state)
 			s.mu.RUnlock()
@@ -667,10 +730,14 @@ func (s *Server) handleSubImport(w http.ResponseWriter, r *http.Request) {
 		}
 		uniqueNodes = append(uniqueNodes, n)
 	}
-	if strings.TrimSpace(req.URL) != "" {
+	if strings.TrimSpace(req.RawText) == "" && strings.TrimSpace(req.URL) != "" {
+		ua := strings.TrimSpace(req.UserAgent)
+		if ua == "" {
+			ua = "clash.meta"
+		}
 		s.state.Subscriptions = append(s.state.Subscriptions, model.Subscription{
 			ID: subID, Tag: tag, Name: tag, URL: strings.TrimSpace(req.URL),
-			UserAgent: req.UserAgent, Enabled: true, AutoUpdateHours: 24,
+			UserAgent: ua, Enabled: true, AutoUpdateHours: 24,
 			NodeCount: len(uniqueNodes), SkippedInfo: res.SkippedInfo, SkippedUnsupport: res.SkippedUnsupported,
 			UsedUploadBytes: res.UploadBytes, UsedDownloadBytes: res.DownloadBytes,
 			TotalTrafficBytes: res.TotalBytes, ExpireUnix: res.ExpireUnix,
@@ -678,6 +745,7 @@ func (s *Server) handleSubImport(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.state.Nodes = append(s.state.Nodes, uniqueNodes...)
+	s.syncNodeMetaLocked()
 	s.bumpRevisionLocked()
 	_ = s.persistLocked()
 	stCopy := s.sanitizedStateLocked()
@@ -755,6 +823,10 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSubRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
 	var req struct {
 		ID string `json:"id"`
 	}
@@ -775,21 +847,58 @@ func (s *Server) handleSubRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.mockMode && strings.Contains(target.URL, ".invalid") {
 		s.mgr.AppendLog("info", "sub", "模拟模式：刷新示例订阅完成（6 个节点）")
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "added": target.NodeCount, "state": s.state})
+		s.mu.RLock()
+		stCopy := s.sanitizedStateLocked()
+		s.mu.RUnlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "added": target.NodeCount, "state": stCopy})
 		return
 	}
 	res, err := subparser.FetchAndParse(target.URL, target.UserAgent, target.ID, target.Tag)
 	if err != nil {
+		s.mu.Lock()
+		for i := range s.state.Subscriptions {
+			if s.state.Subscriptions[i].ID == target.ID {
+				s.state.Subscriptions[i].LastError = err.Error()
+				_ = s.persistLocked()
+				break
+			}
+		}
+		s.mu.Unlock()
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
+	if len(res.Nodes) == 0 {
+		msg := "订阅返回 0 个可用节点，已保留原有节点（请检查链接或 User-Agent）"
+		s.mu.Lock()
+		for i := range s.state.Subscriptions {
+			if s.state.Subscriptions[i].ID == target.ID {
+				s.state.Subscriptions[i].LastError = msg
+				_ = s.persistLocked()
+				break
+			}
+		}
+		s.mu.Unlock()
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": msg})
+		return
+	}
 	s.mu.Lock()
+	subIdx := -1
+	for i := range s.state.Subscriptions {
+		if s.state.Subscriptions[i].ID == target.ID {
+			subIdx = i
+			break
+		}
+	}
+	if subIdx < 0 {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "订阅已被删除"})
+		return
+	}
+	curSubTag := s.state.Subscriptions[subIdx].Tag
 	var kept []model.Node
 	existingKeys := map[string]bool{}
-	customByKey := map[string]string{}
-	customByID := map[string]string{}
-	customNameByKey := map[string]string{}
-	customNameByID := map[string]string{}
+	prevByID := map[string]model.Node{}
+	prevByKey := map[string]model.Node{}
 	for _, n := range s.state.Nodes {
 		if n.SubID != target.ID {
 			kept = append(kept, n)
@@ -797,23 +906,15 @@ func (s *Server) handleSubRefresh(w http.ResponseWriter, r *http.Request) {
 				existingKeys[k] = true
 			}
 		} else {
-			k := model.CanonicalNodeKey(n.URI)
-			if n.RegionCustom && strings.TrimSpace(n.Region) != "" {
-				customByID[n.ID] = n.Region
-				if k != "" {
-					customByKey[k] = n.Region
-				}
-			}
-			if n.NameCustom && strings.TrimSpace(n.Name) != "" {
-				customNameByID[n.ID] = n.Name
-				if k != "" {
-					customNameByKey[k] = n.Name
-				}
+			prevByID[n.ID] = n
+			if k := model.CanonicalNodeKey(n.URI); k != "" {
+				prevByKey[k] = n
 			}
 		}
 	}
 	var freshNodes []model.Node
 	for _, n := range res.Nodes {
+		n.SubTag = curSubTag
 		k := model.CanonicalNodeKey(n.URI)
 		if k != "" && existingKeys[k] {
 			continue
@@ -821,32 +922,46 @@ func (s *Server) handleSubRefresh(w http.ResponseWriter, r *http.Request) {
 		if k != "" {
 			existingKeys[k] = true
 		}
-		if rgn, ok := customByID[n.ID]; ok {
-			n.Region = rgn
-			n.RegionCustom = true
-		} else if rgn, ok := customByKey[k]; ok {
-			n.Region = rgn
-			n.RegionCustom = true
+		prev, hasPrev := prevByID[n.ID]
+		if !hasPrev && k != "" {
+			prev, hasPrev = prevByKey[k]
 		}
-		if nm, ok := customNameByID[n.ID]; ok {
-			n.Name = nm
-			n.NameCustom = true
-		} else if nm, ok := customNameByKey[k]; ok {
-			n.Name = nm
-			n.NameCustom = true
+		if hasPrev {
+			n.Enabled = prev.Enabled
+			if prev.RegionCustom && strings.TrimSpace(prev.Region) != "" {
+				n.Region = prev.Region
+				n.RegionCustom = true
+			}
+			if prev.NameCustom && strings.TrimSpace(prev.Name) != "" {
+				n.Name = prev.Name
+				n.NameCustom = true
+			}
+			if prev.CheckedAt != "" {
+				n.LatencyMs = prev.LatencyMs
+				n.Alive = prev.Alive
+				n.UDPOnly = prev.UDPOnly
+				n.ProbeMode = prev.ProbeMode
+				n.CheckedAt = prev.CheckedAt
+			}
 		}
 		freshNodes = append(freshNodes, n)
 	}
 	s.state.Nodes = append(kept, freshNodes...)
-	for i := range s.state.Subscriptions {
-		if s.state.Subscriptions[i].ID == target.ID {
-			s.state.Subscriptions[i].NodeCount = len(freshNodes)
-			s.state.Subscriptions[i].SkippedInfo = res.SkippedInfo
-			s.state.Subscriptions[i].SkippedUnsupport = res.SkippedUnsupported
-			s.state.Subscriptions[i].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			s.state.Subscriptions[i].LastError = ""
-		}
+	sub := &s.state.Subscriptions[subIdx]
+	sub.NodeCount = len(freshNodes)
+	sub.SkippedInfo = res.SkippedInfo
+	sub.SkippedUnsupport = res.SkippedUnsupported
+	if res.TotalBytes > 0 || res.UploadBytes > 0 || res.DownloadBytes > 0 {
+		sub.UsedUploadBytes = res.UploadBytes
+		sub.UsedDownloadBytes = res.DownloadBytes
+		sub.TotalTrafficBytes = res.TotalBytes
 	}
+	if res.ExpireUnix > 0 {
+		sub.ExpireUnix = res.ExpireUnix
+	}
+	sub.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	sub.LastError = ""
+	s.syncNodeMetaLocked()
 	s.bumpRevisionLocked()
 	_ = s.persistLocked()
 	stCopy := s.sanitizedStateLocked()
@@ -917,6 +1032,7 @@ func (s *Server) handleUpdateNodeRegion(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "节点不存在"})
 		return
 	}
+	s.syncNodeMetaLocked()
 	s.bumpRevisionLocked()
 	_ = s.persistLocked()
 	stCopy := s.sanitizedStateLocked()
@@ -978,16 +1094,24 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 				cur.Region = subparser.DetectRegion(cur.Name)
 			}
 			if uriChanged {
+				oldSubID := cur.SubID
 				cur.URI = rawURI
 				cur.Protocol = parsed.Protocol
 				cur.Address = parsed.Address
 				cur.Port = parsed.Port
 				cur.LatencyMs = -1
 				cur.Alive = false
+				cur.UDPOnly = false
 				cur.ProbeMode = ""
-				if req.DetachFromSub {
+				cur.CheckedAt = ""
+				if req.DetachFromSub && oldSubID != "" {
 					cur.SubID = ""
 					cur.SubTag = ""
+					for si := range s.state.Subscriptions {
+						if s.state.Subscriptions[si].ID == oldSubID && s.state.Subscriptions[si].NodeCount > 0 {
+							s.state.Subscriptions[si].NodeCount--
+						}
+					}
 				}
 			}
 			cp := *cur
@@ -1000,6 +1124,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "节点不存在"})
 		return
 	}
+	s.syncNodeMetaLocked()
 	s.bumpRevisionLocked()
 	if err := s.persistLocked(); err != nil {
 		s.mu.Unlock()
@@ -1013,10 +1138,15 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProbeNodes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	eng := s.mgr.Engine()
 	s.mu.RLock()
-	stCopyForMap := s.state
 	nodes := make([]model.Node, len(s.state.Nodes))
 	copy(nodes, s.state.Nodes)
+	tagByID := compiler.BuildEmittedTagMap(s.state, eng)
 	s.mu.RUnlock()
 
 	var probed []model.Node
@@ -1036,7 +1166,6 @@ func (s *Server) handleProbeNodes(w http.ResponseWriter, r *http.Request) {
 	} else {
 		ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 		defer cancel()
-		eng := s.mgr.Engine()
 		clashListen, clashSecret := s.mgr.ClashEndpoint()
 		nativeListen, nativeSecret := s.mgr.NativeEndpoint()
 		probed, probeMode = prober.ProbeNodesViaCore(ctx, nodes, prober.CoreProbeOptions{
@@ -1046,12 +1175,27 @@ func (s *Server) handleProbeNodes(w http.ResponseWriter, r *http.Request) {
 			ClashSecret:  clashSecret,
 			NativeListen: nativeListen,
 			NativeSecret: nativeSecret,
-			TagByID:      compiler.BuildEmittedTagMap(stCopyForMap, eng),
+			TagByID:      tagByID,
 		}, 8)
 	}
 
+	probedByID := make(map[string]model.Node, len(probed))
+	for _, pn := range probed {
+		if pn.ID != "" {
+			probedByID[pn.ID] = pn
+		}
+	}
+
 	s.mu.Lock()
-	s.state.Nodes = probed
+	for i := range s.state.Nodes {
+		if pn, ok := probedByID[s.state.Nodes[i].ID]; ok {
+			s.state.Nodes[i].Alive = pn.Alive
+			s.state.Nodes[i].LatencyMs = pn.LatencyMs
+			s.state.Nodes[i].UDPOnly = pn.UDPOnly
+			s.state.Nodes[i].ProbeMode = pn.ProbeMode
+			s.state.Nodes[i].CheckedAt = pn.CheckedAt
+		}
+	}
 	s.bumpRevisionLocked()
 	_ = s.persistLocked()
 	stCopy := s.sanitizedStateLocked()
@@ -1080,6 +1224,10 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSnapshotRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
 	var req struct {
 		ID string `json:"id"`
 	}

@@ -183,3 +183,49 @@ func TestPollDAENativeTrafficDeduplicatesDirectAndBuildsChains(t *testing.T) {
 		t.Fatalf("unexpected DAE chainEdges: %+v", snap.ChainEdges)
 	}
 }
+
+func TestManagerStatusAndTrafficConcurrentNoDeadlock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"downloadTotal": 1024,
+			"uploadTotal":   256,
+			"connections": []map[string]any{
+				{
+					"id": "c1", "download": 1024, "upload": 256,
+					"chains": []string{"SG1", "proxy"}, "rule": "Fallback",
+					"metadata": map[string]string{"host": "example.com", "sourceIP": "192.168.3.10"},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	mgr := &Manager{
+		engine:      model.EngineHonk,
+		mockMode:    false,
+		running:     true,
+		clashListen: strings.TrimPrefix(srv.URL, "http://"),
+		traffic:     newTrafficRing(false),
+		nodeMeta:    map[string]NodeDisplayMeta{"SG1": {Name: "SG-01", Region: "SG"}},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 40; i++ {
+			mgr.pollClashConnections()
+		}
+	}()
+	for i := 0; i < 40; i++ {
+		mgr.SetNodeMeta(map[string]NodeDisplayMeta{"SG1": {Name: "SG-01", Region: "SG"}})
+		_ = mgr.Status()
+		mgr.traffic.Reset(false)
+	}
+	<-done
+
+	// Also verify selectReleaseAsset rejects traversal and wrong OpenWrt arch fallback.
+	badSums := "deadbeef  ../evil.apk\ndeadbeef  honkloom_0.3.1_openwrt-25.12_x86_64.apk\n"
+	if name, _, _ := selectReleaseAsset(badSums, "openwrt-apk", "arm"); name != "" {
+		t.Fatalf("expected no match for arm against x86_64/traversal sums, got %q", name)
+	}
+}
