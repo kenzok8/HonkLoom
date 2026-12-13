@@ -121,6 +121,42 @@ func TestRenderDeduplicatesCanonicalNodesAndSupportsCustomRegionGroups(t *testin
 	}
 }
 
+func TestRenderDAEPrefixesDigitLeadingTagsAndGroupNames(t *testing.T) {
+	st := model.DefaultState()
+	st.Global.Engine = "dae"
+	st.Nodes = []model.Node{
+		{ID: "n1", Tag: "1HK", Name: "1HK", Protocol: "vless", URI: "vless://1111@1.1.1.1:443#1HK", Region: "HK", Enabled: true},
+		{ID: "n2", Tag: "01", Name: "01 香港", Protocol: "vless", URI: "vless://2222@2.2.2.2:443#01", Region: "HK", Enabled: true},
+	}
+	st.Groups = []model.Group{
+		{ID: "g1", Name: "1grp", Policy: "fixed"},
+	}
+
+	out := Render(st, 2027)
+	if strings.Contains(out.ConfigDAE, "\n    1HK:") || strings.Contains(out.ConfigDAE, "\n    01:") {
+		t.Fatalf("digit-leading node keys must not be emitted verbatim:\n%s", out.ConfigDAE)
+	}
+	if !strings.Contains(out.ConfigDAE, "n_1HK:") || !strings.Contains(out.ConfigDAE, "n_01:") {
+		t.Fatalf("expected prefixed node keys in config.dae:\n%s", out.ConfigDAE)
+	}
+	if !strings.Contains(out.ConfigDAE, "    n_1grp {") {
+		t.Fatalf("expected prefixed group key in config.dae:\n%s", out.ConfigDAE)
+	}
+
+	// Honk's parser accepts non-blank keys as-is, so its output must stay unchanged.
+	honk := model.DefaultState()
+	honk.Nodes = []model.Node{
+		{ID: "n1", Tag: "1HK", Name: "1HK", Protocol: "vless", URI: "vless://1111@1.1.1.1:443#1HK", Region: "HK", Enabled: true},
+	}
+	honkOut := Render(honk, 2027)
+	if !strings.Contains(honkOut.ConfigDAE, "\n    1HK:") {
+		t.Fatalf("honk engine must keep raw digit-leading keys:\n%s", honkOut.ConfigDAE)
+	}
+	if strings.Contains(honkOut.ConfigDAE, "n_1HK:") {
+		t.Fatalf("honk engine must not prefix digit-leading keys:\n%s", honkOut.ConfigDAE)
+	}
+}
+
 func TestRenderDeviceRoutingCompatAndPolicies(t *testing.T) {
 	// 1. Backward compatibility: legacy state without device fields produces no device block.
 	base := model.DefaultState()
