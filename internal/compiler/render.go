@@ -54,6 +54,20 @@ func safeIdent(s string) string {
 	return b.String()
 }
 
+// daeSafeIdent returns a key that is a valid dae declaration identifier.
+// dae's grammar (dae_config.g4) requires declaration keys to be ID tokens
+// matching [A-Za-z_][...]; a leading digit or '-' is tokenized as NON_ID and
+// makes the whole config fail to parse ("mismatched input ':' expecting '}'").
+// Prefix such keys with "n_" so they stay valid identifiers. Honk's parser
+// accepts any non-blank key, so this is only used on the dae engine.
+func daeSafeIdent(s string) string {
+	out := safeIdent(s)
+	if c := out[0]; !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+		out = "n_" + out
+	}
+	return out
+}
+
 func EnabledNodes(st model.AppState) []model.Node {
 	return EnabledNodesForEngine(st, st.Global.Engine)
 }
@@ -98,7 +112,11 @@ func BuildEmittedTagMap(st model.AppState, engine string) map[string]string {
 	res := make(map[string]string, len(activeNodes))
 	usedTags := map[string]bool{}
 	for i, n := range activeNodes {
-		base := safeIdent(n.Tag)
+		ident := safeIdent
+		if strings.EqualFold(strings.TrimSpace(engine), model.EngineDAE) {
+			ident = daeSafeIdent
+		}
+		base := ident(n.Tag)
 		if base == "" || base == "proxy" {
 			base = fmt.Sprintf("n_%d", i+1)
 		}
@@ -1005,7 +1023,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 		b.WriteString("node {\n")
 		usedTags := map[string]bool{}
 		for i, n := range activeNodes {
-			base := safeIdent(n.Tag)
+			base := daeSafeIdent(n.Tag)
 			if base == "" || base == "proxy" {
 				base = fmt.Sprintf("n_%d", i+1)
 			}
@@ -1036,7 +1054,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 				return t
 			}
 		}
-		return safeIdent(n.Tag)
+		return daeSafeIdent(n.Tag)
 	}
 
 	// group {}
@@ -1048,7 +1066,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 	firstGroup := ""
 	b.WriteString("group {\n")
 	for _, grp := range groups {
-		gname := safeIdent(grp.Name)
+		gname := daeSafeIdent(grp.Name)
 		if seenGroups[gname] {
 			continue
 		}
@@ -1149,7 +1167,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 	b.WriteString("}\n\n")
 
 	// dns {}
-	fallback := safeIdent(st.Routing.Fallback)
+	fallback := daeSafeIdent(st.Routing.Fallback)
 	if !seenGroups[fallback] && fallback != "direct" {
 		fallback = firstGroup
 	}
@@ -1225,7 +1243,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 		if c == "direct" || c == "must_direct" || c == "block" {
 			return c
 		}
-		id := safeIdent(c)
+		id := daeSafeIdent(c)
 		if seenGroups[id] {
 			return id
 		}
