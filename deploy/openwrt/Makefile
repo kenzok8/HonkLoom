@@ -7,7 +7,21 @@ PKG_RELEASE:=1
 PKG_MAINTAINER:=kenzok8 <kenzok8@gmail.com>
 PKG_LICENSE:=MIT
 
+PKG_SOURCE_PROTO:=git
+PKG_SOURCE_URL:=https://github.com/kenzok8/HonkLoom.git
+PKG_SOURCE_VERSION:=v$(PKG_VERSION)
+PKG_MIRROR_HASH:=skip
+
+PKG_BUILD_DEPENDS:=golang/host
+PKG_BUILD_PARALLEL:=1
+PKG_USE_MIPS16:=0
+
+GO_PKG:=honkloom
+GO_PKG_BUILD_PKG:=honkloom/cmd/honkloom
+GO_PKG_LDFLAGS:=-s -w
+
 include $(INCLUDE_DIR)/package.mk
+include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 
 define Package/honkloom
   SECTION:=net
@@ -22,13 +36,9 @@ define Package/honkloom/description
   Pairs with honk-core from openwrt-honk without bundling duplicate kernels.
 endef
 
-define Build/Compile
-	$(if $(wildcard $(PKG_BUILD_DIR)/honkloom),,$(error Place prebuilt honkloom binary in $(PKG_BUILD_DIR)/honkloom or compile via Go))
-endef
-
 define Package/honkloom/install
 	$(INSTALL_DIR) $(1)/usr/bin $(1)/etc/init.d $(1)/etc/honkloom $(1)/lib/upgrade/keep.d
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/honkloom $(1)/usr/bin/honkloom
+	$(INSTALL_BIN) $(GO_PKG_BUILD_BIN_DIR)/honkloom $(1)/usr/bin/honkloom
 	$(INSTALL_BIN) ./honkloom.init $(1)/etc/init.d/honkloom
 	$(INSTALL_DATA) ./honkloom.keep $(1)/lib/upgrade/keep.d/honkloom
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d $(1)/www/luci-static/resources/view/honkloom
