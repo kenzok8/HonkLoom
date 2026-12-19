@@ -228,7 +228,7 @@ if [ -f /etc/openwrt_release ]; then
 	/etc/init.d/honkloom enable
 	/etc/init.d/honkloom restart
 	if [ ! -x /etc/init.d/honk ]; then
-		echo "[提示] 未检测到 honk 核心包：请先通过软件包安装 honk（openwrt-honk），面板才能启停核心。luci-app-honk 可选，想用 Doona 页面时再装。"
+		echo "[提示] 未检测到 honk 核心包，请先安装 honk（luci-app-honk 可选）。"
 	fi
 elif command -v systemctl >/dev/null 2>&1; then
 	if [ -f ./core/honk-core ]; then
