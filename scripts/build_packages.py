@@ -112,7 +112,7 @@ def build_deb(version: str, arch: str, bin_path: Path, bundle: dict[str, bytes])
             "Section: net\n"
             "Priority: optional\n"
             f"Architecture: {arch}\n"
-            "Maintainer: kenzok8 <kenzok8@gmail.com>\n"
+            "Maintainer: kenzok8 <39034242+kenzok8@users.noreply.github.com>\n"
             "Description: Minimalist Apple-style management panel for Honk eBPF proxy\n"
             " Runs on port 2027 with subscription parsing, strategy groups, routing, and System Doctor.\n"
             f" Bundles honk-core {LOCK['core']['commit'][:12]} (AGPL-3.0) and Geo data {LOCK['geo']['tag']}.\n"
@@ -273,7 +273,7 @@ def build_ipk(
             "Priority: optional\n"
             f"Architecture: {target_arch}\n"
             f"Installed-Size: {installed_size}\n"
-            "Maintainer: kenzok8 <kenzok8@gmail.com>\n"
+            "Maintainer: kenzok8 <39034242+kenzok8@users.noreply.github.com>\n"
             "Description: Minimalist Apple-style web panel for Honk eBPF proxy (:2027)\n"
         ).encode("utf-8")
         add_bytes(tf, "./control", control, 0o644)
