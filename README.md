@@ -70,7 +70,7 @@ HonkLoom 是面向 [daeuniverse/honk](https://github.com/daeuniverse/honk) eBPF 
 
 > **内核要求**：官方 `honk-core` 要求 Linux `6.12+` 且启用 BTF 与 bpffs；OpenWrt 24.10（Linux `6.6.40+`）需搭配 [openwrt-honk](https://github.com/kenzok8/openwrt-honk) 的 6.6 兼容核心。
 
-> **OpenWrt 依赖**：HonkLoom 只需要 `honk` 核心包（`2026.12.04.5` 或更新）；`luci-app-honk` 是可选的，想用 Doona 页面时再装。`honk` 较旧时，需要装上 `luci-app-honk` 才能启动。
+> **OpenWrt 依赖**：只需安装 `honk` 核心包，版本不低于 `2026.12.04.5`，更早的版本请先升级。`luci-app-honk` 可选，想用 Doona 页面时再装。
 
 ### 1. 一键自动识别架构与平台安装（推荐）
 
