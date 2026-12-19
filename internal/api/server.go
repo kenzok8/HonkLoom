@@ -77,11 +77,13 @@ func (s *Server) syncNodeMetaLocked() {
 }
 
 func (s *Server) renderForCurrentEngine(st model.AppState) compiler.RenderOutput {
-	return compiler.RenderWithOptions(st, compiler.RenderOptions{
+	out := compiler.RenderWithOptions(st, compiler.RenderOptions{
 		Engine:    s.mgr.Engine(),
 		PanelPort: s.panelPort,
 		Mode:      s.mgr.Mode(),
 	})
+	out.ConfigDAE = s.mgr.DropMissingUI(out.ConfigDAE)
+	return out
 }
 
 func daeConfigHasNodesOrSubs(raw string) bool {

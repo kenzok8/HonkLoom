@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	PanelVersion      = "v0.4.0"
+	PanelVersion      = "v0.4.1"
 	DefaultUpdateRepo = "kenzok8/HonkLoom"
 )
 
@@ -60,6 +60,7 @@ type Manager struct {
 	daeConfig    string
 	coreBin      string
 	configPath   string
+	doonaDir     string
 	assetDir     string
 	mockMode     bool
 	running      bool
@@ -178,6 +179,7 @@ func NewManager(coreBin, configPath string, forceMock bool) *Manager {
 	}
 
 	m := &Manager{
+		doonaDir:     compiler.DoonaUIDir,
 		engine:       initEngine,
 		honkBin:      honkBin,
 		honkConfig:   honkCfg,
@@ -502,9 +504,51 @@ func (m *Manager) ValidateOnly(out compiler.RenderOutput) error {
 	return nil
 }
 
+// DropMissingUI drops the Doona ui line when Doona is not installed; HonkLoom itself never needs it.
+func (m *Manager) DropMissingUI(cfg string) string {
+	if st, err := os.Stat(filepath.Join(m.doonaDir, "index.html")); err == nil && st.Mode().IsRegular() {
+		return cfg
+	}
+	return compiler.StripDoonaUI(cfg)
+}
+
+// dropMissingUIOnDiskLocked repairs configs written before Doona was removed or by older panels.
+func (m *Manager) dropMissingUIOnDiskLocked() error {
+	st, err := os.Lstat(m.configPath)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	raw, err := os.ReadFile(m.configPath)
+	if err != nil {
+		return nil
+	}
+	cfg := m.DropMissingUI(string(raw))
+	if cfg == string(raw) {
+		return nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(m.configPath), "config.dae.honkloom.tmp.*.dae")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(cfg)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), m.configPath)
+	}
+	if err != nil {
+		return err
+	}
+	m.appendLogLocked("info", "core", "未安装 Doona，已从配置中去掉它的页面目录")
+	return nil
+}
+
 func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
+	out.ConfigDAE = m.DropMissingUI(out.ConfigDAE)
 
 	m.mu.Lock()
 	cfgPath := m.configPath
@@ -582,6 +626,11 @@ func (m *Manager) Start() error {
 		m.startedAt = time.Now()
 		m.logs = append(m.logs, LogEntry{Time: time.Now().Format("15:04:05"), Level: "info", Source: "core", Message: "模拟模式：" + m.coreDisplayNameLocked() + " 已启动"})
 		return nil
+	}
+	if m.engine != model.EngineDAE {
+		if err := m.dropMissingUIOnDiskLocked(); err != nil {
+			return fmt.Errorf("更新配置失败: %w", err)
+		}
 	}
 	if err := m.runServiceCmdLocked("start"); err != nil {
 		return err

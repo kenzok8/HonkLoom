@@ -21,6 +21,16 @@ var regionRegexMap = map[string]string{
 	"UK": `UK|GB|Britain|英国|伦敦`,
 }
 
+// DoonaUIDir is where luci-app-honk installs the optional Doona web UI.
+const DoonaUIDir = "/usr/share/doona"
+
+var doonaUILineRegex = regexp.MustCompile(`(?m)^[ \t]*ui:[ \t]*['"]?` + DoonaUIDir + `/?['"]?[ \t]*\r?\n`)
+
+// StripDoonaUI removes the Doona ui line: honk-core refuses to start when that directory is missing.
+func StripDoonaUI(cfg string) string {
+	return doonaUILineRegex.ReplaceAllString(cfg, "")
+}
+
 const infoExcludeRegex = `官网|剩余|流量|套餐|免费|订阅|到期|过期|重置|直连|续费|应急|公告|通知|网址|客服|Expire|Traffic`
 
 func sanitizeQuote(s string) string {
@@ -317,7 +327,7 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 		b.WriteString("        password_auth: true\n")
 		b.WriteString("        allow_anonymous_loopback: false\n")
 		b.WriteString("        config_write: true\n")
-		b.WriteString("        ui: '/usr/share/doona'\n")
+		b.WriteString("        ui: '" + DoonaUIDir + "'\n")
 		b.WriteString("    }\n")
 	}
 	if g.ClashAPIEnabled {
