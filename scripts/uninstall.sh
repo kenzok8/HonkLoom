@@ -6,6 +6,15 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 
+# Let the package manager remove packaged installs; deleting files directly corrupts its database
+if command -v apk >/dev/null 2>&1 && apk info -e honkloom >/dev/null 2>&1; then
+	apk del honkloom
+elif command -v opkg >/dev/null 2>&1 && opkg list-installed honkloom | grep -q '^honkloom '; then
+	opkg remove honkloom
+elif command -v dpkg >/dev/null 2>&1 && dpkg -s honkloom >/dev/null 2>&1; then
+	dpkg -r honkloom
+fi
+
 if [ -f /etc/init.d/honkloom ]; then
 	/etc/init.d/honkloom stop >/dev/null 2>&1 || true
 	/etc/init.d/honkloom disable >/dev/null 2>&1 || true

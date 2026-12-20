@@ -77,24 +77,18 @@ HonkLoom 是面向 [daeuniverse/honk](https://github.com/daeuniverse/honk) eBPF 
 脚本会自动检测系统类型（OpenWrt 25.12 `apk` / OpenWrt 24.10 `opkg` / Debian & Ubuntu `dpkg` / 通用 Linux）与 CPU / OpenWrt `DISTRIB_ARCH` 架构，下载匹配安装包并完成 `SHA256SUMS` 校验：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kenzok8/HonkLoom/main/scripts/install.sh | sh
+wget -qO- https://cdn.jsdelivr.net/gh/kenzok8/HonkLoom@main/scripts/install.sh | sh
 ```
 
 安装完成后访问：`http://<设备IP>:2027`
 
-### 2. OpenWrt 一键配置独立软件源（长期通过 `apk` / `opkg` 升级，不干扰官方包）
-
-自动安装签名公钥、识别 OpenWrt 25.12 (`apk`) / 24.10 (`opkg`) 与设备架构并刷新索引：
+升级：重跑上面的命令。卸载（保留配置）：
 
 ```sh
-# 仅挂 honkloom 独立子源
-wget -qO- https://down.dllkids.xyz/openwrt-feed/openwrt-feed-setup.sh | sh -s -- honkloom
-
-# 同时挂 honk + honkloom 两个独立子源（推荐搭配 openwrt-honk 使用）
-wget -qO- https://down.dllkids.xyz/openwrt-feed/openwrt-feed-setup.sh | sh -s -- honk honkloom
+wget -qO- https://cdn.jsdelivr.net/gh/kenzok8/HonkLoom@main/scripts/uninstall.sh | sh
 ```
 
-### 3. 各平台手动安装包（[Releases](https://github.com/kenzok8/HonkLoom/releases)）
+### 2. 各平台手动安装包（[Releases](https://github.com/kenzok8/HonkLoom/releases)）
 
 | 平台 | 包格式 | 支持架构 | 是否内置 `honk-core` | 安装命令 |
 | :--- | :---: | :---: | :---: | :--- |
@@ -104,7 +98,7 @@ wget -qO- https://down.dllkids.xyz/openwrt-feed/openwrt-feed-setup.sh | sh -s --
 | **Debian / Ubuntu** | `.deb` | `amd64` / `arm64` | 是（含 GeoIP / GeoSite） | `sudo dpkg -i ./honkloom_*_*.deb` |
 | **通用 Linux** | `.tar.gz` | `amd64` / `arm64` | 是（含 GeoIP / GeoSite） | 解压后执行 `sudo sh ./install.sh ./honkloom` |
 
-### 4. Docker 部署（实验性，仅限 Linux 6.12+ 宿主机）
+### 3. Docker 部署（实验性，仅限 Linux 6.12+ 宿主机）
 
 由于 eBPF 透明代理需要宿主机内核权限与 BTF 挂载，生产路由器与 Debian / Ubuntu 旁路由优先推荐使用上方原生包；进阶用户可参考 [docker-compose.yml](docker-compose.yml)：
 

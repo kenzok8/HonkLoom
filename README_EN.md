@@ -75,17 +75,23 @@ HonkLoom is a lightweight control panel designed for the [daeuniverse/honk](http
 Automatically detects the OS/package manager (OpenWrt 25.12 `apk` / OpenWrt 24.10 `opkg` / Debian & Ubuntu `dpkg` / Generic Linux) and CPU architecture (`x86_64` / `arm64`), downloads the matching package, and verifies `SHA256SUMS`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/kenzok8/HonkLoom/main/scripts/install.sh | sh
+wget -qO- https://cdn.jsdelivr.net/gh/kenzok8/HonkLoom@main/scripts/install.sh | sh
 ```
 
 Once installed, open: `http://<device-ip>:2027`
+
+To upgrade, run the same command again. To uninstall (config is kept):
+
+```sh
+wget -qO- https://cdn.jsdelivr.net/gh/kenzok8/HonkLoom@main/scripts/uninstall.sh | sh
+```
 
 ### 2. Manual Packages ([Releases](https://github.com/kenzok8/HonkLoom/releases))
 
 | Platform | Format | Architectures | Bundled `honk-core` | Install Command |
 | :--- | :---: | :---: | :---: | :--- |
-| **OpenWrt 25.12** | `.apk` | `x86_64` / `aarch64_generic` | No (pair with `openwrt-honk`) | `apk add --allow-untrusted ./honkloom_*_openwrt-25.12_*.apk` |
-| **OpenWrt 24.10** | `.ipk` | `x86_64` / `aarch64_generic` | No (pair with `openwrt-honk`) | `opkg install ./honkloom_*_openwrt-24.10_*.ipk` |
+| **OpenWrt 25.12** | `.apk` | `x86_64` · `aarch64_generic` · `aarch64_cortex-a53/a72/a76` · `arm_cortex-a7_neon-vfpv4` · `arm_cortex-a9` | No (pair with `openwrt-honk`) | `apk add --allow-untrusted ./honkloom_*_openwrt-25.12_*.apk` |
+| **OpenWrt 24.10** | `.ipk` | `x86_64` · `aarch64_generic` · `aarch64_cortex-a53/a72/a76` · `arm_cortex-a7_neon-vfpv4` · `arm_cortex-a9` | No (pair with `openwrt-honk`) | `opkg install ./honkloom_*_openwrt-24.10_*.ipk` |
 | **iStoreOS / OpenWrt** | `.run` | `amd64` / `arm64` | No (pair with `openwrt-honk`) | Upload via iStoreOS web UI, or `sh ./honkloom_*_linux_*.run` |
 | **Debian / Ubuntu** | `.deb` | `amd64` / `arm64` | Yes (with GeoIP / GeoSite) | `sudo dpkg -i ./honkloom_*_*.deb` |
 | **Generic Linux** | `.tar.gz` | `amd64` / `arm64` | Yes (with GeoIP / GeoSite) | Extract and run `sudo sh ./install.sh ./honkloom` |

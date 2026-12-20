@@ -3,11 +3,12 @@ set -eu
 
 # HonkLoom unified installer:
 #   Offline (inside .run / .tar.gz): sh ./install.sh ./honkloom
-#   Online auto-detect:              curl -fsSL https://raw.githubusercontent.com/kenzok8/HonkLoom/main/scripts/install.sh | sh
+#   Online auto-detect:              wget -qO- https://cdn.jsdelivr.net/gh/kenzok8/HonkLoom@main/scripts/install.sh | sh
 
 BIN_SRC="${1:-}"
 REPO="${HONKLOOM_REPO:-kenzok8/HonkLoom}"
 VERSION="${HONKLOOM_VERSION:-latest}"
+GH_PROXY="${GH_PROXY-https://gh-proxy.com/}"
 FORCE_LINUX66="${HONKLOOM_ALLOW_66:-0}"
 CORE_MARK=/usr/share/honkloom/.bundled-core
 LANE=none
@@ -79,12 +80,24 @@ detect_arch() {
 }
 
 http_get() {
+	fetch_to "$GH_PROXY$1" "$2" && return 0
+	[ -n "$GH_PROXY" ] || return 1
+	echo "[在线安装] 加速站下载失败，改用直连 GitHub 重试…" >&2
+	fetch_to "$1" "$2"
+}
+
+# Checksums come from GitHub first: a mirror must not vouch for its own files
+fetch_sums() {
+	fetch_to "$1" "$2" || fetch_to "$GH_PROXY$1" "$2"
+}
+
+fetch_to() {
 	url="$1"
 	dst="$2"
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL "$url" -o "$dst"
+		curl -fsSL --connect-timeout 10 "$url" -o "$dst"
 	elif command -v wget >/dev/null 2>&1; then
-		wget -qO "$dst" "$url"
+		wget -T 30 -qO "$dst" "$url"
 	else
 		echo "错误：需要 curl 或 wget 以下载安装包。" >&2
 		exit 1
@@ -127,7 +140,7 @@ online_install() {
 	fi
 
 	echo "[在线安装] 正在获取校验清单（架构：$ARCH / $OWRT_ARCH）…"
-	http_get "${BASE_URL}/SHA256SUMS" "${TMPDIR}/SHA256SUMS"
+	fetch_sums "${BASE_URL}/SHA256SUMS" "${TMPDIR}/SHA256SUMS"
 
 	pick_asset() {
 		pat="$1"
