@@ -1940,7 +1940,7 @@
         <div class="list-row">
           <div class="row-main">
             <div class="row-title">默认兜底出口</div>
-            <div class="row-sub">未命中以上规则的流量走这里；选「直连」则只代理命中规则的流量</div>
+            <div class="row-sub">未命中以上规则的流量走这里；选「直连」后，没有规则的海外网站可能打不开</div>
           </div>
           <div class="row-right">
             <select id="rt-fallback" class="inline-select"><option value="direct" ${r.fallback === "direct" ? "selected" : ""}>直连</option>${groupOpts(r.fallback)}</select>
