@@ -503,6 +503,11 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 	if !seenGroups[fallback] && fallback != "direct" {
 		fallback = firstGroup
 	}
+	// Overseas DNS and stale group names must stay proxied even when unmatched traffic goes direct.
+	proxyGroup := fallback
+	if fallback == "direct" {
+		proxyGroup = firstGroup
+	}
 	cnDNS := sanitizeQuote(st.DNS.DomesticUpstream)
 	if cnDNS == "" {
 		cnDNS = "https://223.5.5.5/dns-query?tls_server_name=dns.alidns.com"
@@ -524,7 +529,7 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 	fmt.Fprintf(&b, "    client_subnet: %s\n", cs)
 	b.WriteString("    upstream {\n")
 	fmt.Fprintf(&b, "        default: '%s' -> direct\n", cnDNS)
-	fmt.Fprintf(&b, "        remote: '%s' -> %s\n", osDNS, fallback)
+	fmt.Fprintf(&b, "        remote: '%s' -> %s\n", osDNS, proxyGroup)
 	fmt.Fprintf(&b, "        local: '%s' -> direct\n", locDNS)
 	b.WriteString("    }\n")
 	b.WriteString("    routing {\n")
@@ -579,7 +584,7 @@ func renderHonk(st model.AppState, panelPort int) RenderOutput {
 		if seenGroups[id] {
 			return id
 		}
-		return fallback
+		return proxyGroup
 	}
 
 	// User custom rules (highest priority after anti-lockout guards)
@@ -884,6 +889,22 @@ func normalizeDaePolicy(p string) string {
 	}
 }
 
+// daeUpstreamMatch returns the routing condition that matches a DNS upstream URL.
+func daeUpstreamMatch(upstream string) string {
+	u, err := url.Parse(upstream)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	host := sanitizeRuleArg(u.Hostname())
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() == nil {
+			return fmt.Sprintf("dip('%s')", host)
+		}
+		return fmt.Sprintf("dip(%s)", host)
+	}
+	return fmt.Sprintf("domain(full: %s)", host)
+}
+
 func normalizeDaeDNSUpstream(raw, fallback string) string {
 	s := sanitizeQuote(raw)
 	if s == "" {
@@ -1181,6 +1202,11 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 	if !seenGroups[fallback] && fallback != "direct" {
 		fallback = firstGroup
 	}
+	// Overseas DNS and stale group names must stay proxied even when unmatched traffic goes direct.
+	proxyGroup := fallback
+	if fallback == "direct" {
+		proxyGroup = firstGroup
+	}
 	cnDNS := normalizeDaeDNSUpstream(st.DNS.DomesticUpstream, "udp://dns.alidns.com:53")
 	osDNS := normalizeDaeDNSUpstream(st.DNS.OverseasUpstream, "tcp+udp://dns.google:53")
 	locDNS := normalizeDaeDNSUpstream(st.DNS.LocalUpstream, "udp://127.0.0.1:53")
@@ -1228,6 +1254,13 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 		return RenderOutput{ConfigDAE: b.String()}
 	}
 
+	// dae routes its own DNS queries through these rules, unlike honk's per-upstream outbound.
+	if fallback == "direct" {
+		if rule := daeUpstreamMatch(osDNS); rule != "" {
+			fmt.Fprintf(&b, "    %s -> %s\n", rule, proxyGroup)
+		}
+	}
+
 	if devLines := renderDeviceRoutingLines(st.Routing, "must_direct"); len(devLines) > 0 {
 		b.WriteString("    # honkloom:device-routing-begin\n")
 		for _, ln := range devLines {
@@ -1240,7 +1273,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 		b.WriteString("    # honkloom:mode=global\n")
 		b.WriteString("    dip(geoip:private) && !dport(53) -> must_direct\n")
 		b.WriteString("    domain(geosite:private) -> direct\n")
-		fmt.Fprintf(&b, "    fallback: %s\n", fallback)
+		fmt.Fprintf(&b, "    fallback: %s\n", proxyGroup)
 		b.WriteString("}\n")
 		return RenderOutput{ConfigDAE: b.String()}
 	}
@@ -1257,7 +1290,7 @@ func renderDAE(st model.AppState, opts RenderOptions) RenderOutput {
 		if seenGroups[id] {
 			return id
 		}
-		return fallback
+		return proxyGroup
 	}
 
 	for _, r := range st.Routing.CustomRules {
