@@ -44,6 +44,7 @@ func main() {
 	mgr := daemon.NewManager(*coreBin, *configPath, *mock)
 	mgr.SetEnginePaths(*coreBin, *configPath, *daeBin, *daeConfigPath)
 	mgr.SetAssetDir(*assetDir)
+	mgr.SetStateDir(*dataDir)
 	statePath := filepath.Join(*dataDir, "state.json")
 	srv, err := api.NewServer(statePath, *coreBin, port, *mock, mgr, honkloom.WebFS)
 	if err != nil {

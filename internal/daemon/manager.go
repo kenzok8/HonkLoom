@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	PanelVersion      = "v0.5.0"
+	PanelVersion      = "v0.6.0"
 	DefaultUpdateRepo = "kenzok8/HonkLoom"
 )
 
@@ -79,6 +79,9 @@ type Manager struct {
 	nodeMeta     map[string]NodeDisplayMeta
 	traffic      *TrafficRing
 	applyMu      sync.Mutex
+	ownMu        sync.Mutex
+	stateDir     string
+	written      map[string]string // config path -> checksum of what HonkLoom wrote
 
 	// 60s dead-man's switch rollback guard
 	rollbackGen    uint64
@@ -192,6 +195,7 @@ func NewManager(coreBin, configPath string, forceMock bool) *Manager {
 		mode:         "rule",
 		nativeListen: "127.0.0.1:9527",
 		nodeMeta:     map[string]NodeDisplayMeta{},
+		written:      map[string]string{},
 		logs:         make([]LogEntry, 0, 200),
 		coreLog:      make(chan LogEntry, 256),
 		traffic:      newTrafficRing(isMock),
@@ -569,6 +573,11 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 	tmpCfg := tmpFile.Name()
 	_ = tmpFile.Close()
 
+	if err := m.backupReplaced(engine, cfgPath); err != nil {
+		_ = os.Remove(tmpCfg)
+		return fmt.Errorf("备份原配置失败，未做任何改动: %w", err)
+	}
+
 	var restoreSecrets func()
 	if engine != model.EngineDAE {
 		secretsPath := filepath.Join(dir, "secrets.dae")
@@ -611,6 +620,7 @@ func (m *Manager) ValidateAndWrite(out compiler.RenderOutput) error {
 		return err
 	}
 	_ = os.Chmod(cfgPath, 0o600)
+	m.recordWritten(cfgPath, configSum([]byte(out.ConfigDAE)))
 	m.mu.Lock()
 	m.lastApplied = time.Now().Format(time.RFC3339)
 	m.mu.Unlock()

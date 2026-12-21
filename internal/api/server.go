@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"honkloom/internal/compiler"
+	"honkloom/internal/daeconf"
 	"honkloom/internal/daemon"
 	"honkloom/internal/model"
 	"honkloom/internal/prober"
@@ -86,33 +87,25 @@ func (s *Server) renderForCurrentEngine(st model.AppState) compiler.RenderOutput
 	return out
 }
 
-func daeConfigHasNodesOrSubs(raw string) bool {
-	inBlock := false
-	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
-		t := strings.TrimSpace(ln)
-		if t == "" || strings.HasPrefix(t, "#") {
-			continue
-		}
-		if !inBlock {
-			if (strings.HasPrefix(t, "node") || strings.HasPrefix(t, "subscription")) && strings.Contains(t, "{") {
-				rest := strings.TrimSpace(t[strings.Index(t, "{")+1:])
-				if strings.Contains(rest, "://") {
-					return true
-				}
-				if !strings.Contains(rest, "}") {
-					inBlock = true
-				}
-			}
-			continue
-		}
-		if strings.Contains(t, "://") {
-			return true
-		}
-		if strings.HasPrefix(t, "}") || strings.Contains(t, "}") {
-			inBlock = false
-		}
+const msgForeignConfig = "当前配置不是 HonkLoom 生成的，请先应用一次配置"
+
+func writeForeignConflict(w http.ResponseWriter, path string) {
+	writeJSON(w, http.StatusConflict, map[string]string{"error": msgForeignConfig, "code": "foreign_config", "path": path})
+}
+
+// foreignConfigInfo describes a config HonkLoom did not write, without links or secrets.
+func (s *Server) foreignConfigInfo(st model.AppState) map[string]any {
+	path, raw, foreign := s.mgr.ForeignConfig()
+	if !foreign {
+		return nil
 	}
-	return false
+	c := daeconf.Parse(string(raw))
+	found := collectImport(c)
+	nodes, _ := newNodes(st.Nodes, found.nodes)
+	return map[string]any{
+		"path": path, "subs": len(c.Subs), "nodes": len(c.Nodes), "groups": c.Groups, "rules": c.Rules,
+		"importable": len(nodes)+len(newSubs(st.Subscriptions, found.subs)) > 0,
+	}
 }
 
 func (s *Server) loadOrInit() error {
@@ -121,7 +114,7 @@ func (s *Server) loadOrInit() error {
 		st := model.DefaultState()
 		if s.mockMode {
 			seedMockData(&st)
-		} else if existingCfg, readErr := os.ReadFile(s.mgr.ConfigPath()); readErr == nil && daeConfigHasNodesOrSubs(string(existingCfg)) {
+		} else if existingCfg, readErr := os.ReadFile(s.mgr.ConfigPath()); readErr == nil && daeconf.Parse(string(existingCfg)).HasNodesOrSubs() {
 			s.mgr.AppendLog("warn", "state", "未找到 state.json，已初始化默认配置；检测到磁盘 config.dae 已有节点，请前往「分流 → 导入与源码」导入后再应用")
 		}
 		s.state = st
@@ -427,6 +420,9 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"doctor":       daemon.RunDoctorForEngine(s.mockMode, eng, s.mgr.CoreBin()),
 		"groupMatches": groupMatches,
 	}
+	if info := s.foreignConfigInfo(st); info != nil {
+		payload["foreignConfig"] = info
+	}
 	raw, err := json.Marshal(payload)
 	s.mu.RUnlock()
 	if err != nil {
@@ -492,6 +488,8 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 		Reason          string `json:"reason"`
 		GuardSeconds    int    `json:"guardSeconds"`
 		ForceEmptyNodes bool   `json:"forceEmptyNodes"`
+		// Set once the user agreed to replace a config HonkLoom did not write.
+		OverwriteForeign bool `json:"overwriteForeign"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
 
@@ -517,10 +515,16 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	prevDiskCfg, prevDiskErr := os.ReadFile(cfgPath)
 	prevDiskSecrets, _ := os.ReadFile(filepath.Join(filepath.Dir(cfgPath), "secrets.dae"))
 
-	if hasNoStateNodes && !req.ForceEmptyNodes && prevDiskErr == nil && daeConfigHasNodesOrSubs(string(prevDiskCfg)) {
+	if hasNoStateNodes && !req.ForceEmptyNodes && prevDiskErr == nil && daeconf.Parse(string(prevDiskCfg)).HasNodesOrSubs() {
 		msg := "当前面板无任何节点或订阅，但磁盘 config.dae 已有节点配置；为防止重置覆盖，已中止写入。请先前往「分流 → 导入与源码」导入现有 config.dae，或添加节点后再应用。"
 		s.mgr.AppendLog("warn", "apply", msg)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+		return
+	}
+
+	_, _, prevForeign := s.mgr.ForeignConfig()
+	if prevForeign && !req.OverwriteForeign {
+		writeForeignConflict(w, cfgPath)
 		return
 	}
 
@@ -567,6 +571,9 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 			if err := s.mgr.ValidateAndWrite(compiler.RenderOutput{ConfigDAE: rollbackCfg, SecretsDAE: rollbackSec}); err != nil {
 				s.mgr.AppendLog("error", "rollback", "自动回滚写入失败: "+err.Error())
 				return
+			}
+			if prevForeign {
+				s.mgr.MarkForeign()
 			}
 			if err := s.mgr.Restart(); err != nil {
 				s.mgr.AppendLog("error", "rollback", "自动回滚重启核心失败: "+err.Error())
@@ -615,6 +622,11 @@ func (s *Server) handleRuntimeAction(action string) http.HandlerFunc {
 	}
 }
 
+// dae has no API for switching, so a running dae gets a new config file instead.
+func (s *Server) rewritesConfigLive() bool {
+	return s.mgr.Engine() == model.EngineDAE && !s.mockMode && s.mgr.Status().Running
+}
+
 func (s *Server) handleSwitchMode(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -627,12 +639,17 @@ func (s *Server) handleSwitchMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	rewrites := s.rewritesConfigLive()
+	if path, _, foreign := s.mgr.ForeignConfig(); rewrites && foreign {
+		writeForeignConflict(w, path)
+		return
+	}
 	prevMode := s.mgr.Mode()
 	if err := s.mgr.SwitchMode(req.Mode); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if s.mgr.Engine() == model.EngineDAE && !s.mockMode && s.mgr.Status().Running {
+	if rewrites {
 		s.mu.RLock()
 		out := s.renderForCurrentEngine(s.state)
 		s.mu.RUnlock()
@@ -664,6 +681,11 @@ func (s *Server) handleSelectProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	eng := s.mgr.Engine()
+	rewrites := s.rewritesConfigLive()
+	if path, _, foreign := s.mgr.ForeignConfig(); rewrites && foreign {
+		writeForeignConflict(w, path)
+		return
+	}
 	s.mu.Lock()
 	var gName string
 	emittedNodeTag := req.NodeName
@@ -695,7 +717,7 @@ func (s *Server) handleSelectProxy(w http.ResponseWriter, r *http.Request) {
 
 	if gName != "" && emittedNodeTag != "" {
 		_ = s.mgr.SelectProxy(gName, emittedNodeTag)
-		if eng == model.EngineDAE && !s.mockMode && s.mgr.Status().Running {
+		if rewrites {
 			s.mu.RLock()
 			out := s.renderForCurrentEngine(s.state)
 			s.mu.RUnlock()
@@ -1403,11 +1425,20 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Kind    string `json:"kind"` // auto | json | dae
+		Kind    string `json:"kind"` // auto | json | dae | existing
 		Content string `json:"content"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if req.Kind == "existing" {
+		data, err := os.ReadFile(s.mgr.ConfigPath())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "读取现有配置失败: " + err.Error()})
+			return
+		}
+		s.importDAE(w, string(data))
 		return
 	}
 	raw := strings.TrimSpace(req.Content)
@@ -1435,88 +1466,7 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Raw .dae extraction: pull out node URIs & subscription URLs safely into state.json
-	var extractedURIs []string
-	var extractedSubs []struct{ Tag, URL string }
-	inSub := false
-	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
-		t := strings.TrimSpace(ln)
-		if t == "" || strings.HasPrefix(t, "#") {
-			continue
-		}
-		if strings.HasPrefix(t, "subscription") && strings.Contains(t, "{") {
-			inSub = true
-			continue
-		}
-		if inSub && t == "}" {
-			inSub = false
-			continue
-		}
-		if inSub && strings.Contains(t, "http") {
-			parts := strings.SplitN(t, ":", 2)
-			if len(parts) == 2 {
-				tag := strings.TrimSpace(parts[0])
-				u := strings.Trim(strings.TrimSpace(parts[1]), `"'`)
-				if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-					extractedSubs = append(extractedSubs, struct{ Tag, URL string }{tag, u})
-				}
-			}
-			continue
-		}
-		if strings.Contains(t, "://") {
-			// Handle `tag: 'vless://...'` or bare URI
-			if idx := strings.Index(t, "://"); idx > 0 {
-				// Find scheme start
-				schemeStart := idx
-				for schemeStart > 0 && ((t[schemeStart-1] >= 'a' && t[schemeStart-1] <= 'z') || (t[schemeStart-1] >= 'A' && t[schemeStart-1] <= 'Z') || (t[schemeStart-1] >= '0' && t[schemeStart-1] <= '9')) {
-					schemeStart--
-				}
-				candidate := strings.Trim(t[schemeStart:], `'", `)
-				if !strings.HasPrefix(candidate, "http://") && !strings.HasPrefix(candidate, "https://") {
-					extractedURIs = append(extractedURIs, candidate)
-				}
-			}
-		}
-	}
-
-	parsed := subparser.ParsePayload(strings.Join(extractedURIs, "\n"), "", "")
-	addedNodes := len(parsed.Nodes)
-	addedSubs := 0
-
-	s.mu.Lock()
-	if addedNodes > 0 {
-		s.state.Nodes = append(s.state.Nodes, parsed.Nodes...)
-	}
-	for _, es := range extractedSubs {
-		dup := false
-		for _, cur := range s.state.Subscriptions {
-			if cur.URL == es.URL {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			s.state.Subscriptions = append(s.state.Subscriptions, model.Subscription{
-				ID: fmt.Sprintf("sub-%d-%d", time.Now().UnixNano(), addedSubs),
-				Tag: es.Tag, Name: es.Tag, URL: es.URL, UserAgent: "clash.meta",
-				Enabled: true, AutoUpdateHours: 24, UpdatedAt: time.Now().UTC().Format(time.RFC3339),
-			})
-			addedSubs++
-		}
-	}
-	if addedNodes == 0 && addedSubs == 0 {
-		s.mu.Unlock()
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未从 .dae 文件中识别到可导入的订阅或 Honk 节点（SSR/Snell 已自动忽略）"})
-		return
-	}
-	s.bumpRevisionLocked()
-	_ = s.persistLocked()
-	stCopy := s.sanitizedStateLocked()
-	s.mu.Unlock()
-
-	msg := fmt.Sprintf("已从 .dae 安全提取 %d 个订阅、%d 个自有节点（未覆盖现有分流）", addedSubs, addedNodes)
-	s.mgr.AppendLog("info", "import", msg)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": msg, "state": stCopy})
+	s.importDAE(w, raw)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -113,6 +113,15 @@
         <button class="btn btn-primary btn-sm" id="btn-confirm-rollback" type="button">网络正常，保留配置</button>
       </div>
 
+      <!-- Config written by something else -->
+      <div id="foreign-banner" class="rollback-banner hidden">
+        <div class="rollback-info">
+          <span class="status-dot warn"></span>
+          <span id="foreign-text"></span>
+        </div>
+        <button class="btn btn-primary btn-sm" id="btn-import-existing" type="button">导入订阅和节点</button>
+      </div>
+
       <main id="page-root" class="page-root"></main>
     </div>
   </div>

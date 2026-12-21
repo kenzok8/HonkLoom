@@ -103,6 +103,13 @@
       }
     }
 
+    const fc = S.data.foreignConfig;
+    $("#foreign-banner").classList.toggle("hidden", !fc || S.data.tab !== "overview");
+    if (fc) {
+      $("#foreign-text").textContent = `${fc.path} 不是本面板生成的（${fc.subs} 个订阅、${fc.nodes} 个节点、${fc.groups} 个分组），应用配置时会先备份再替换。`;
+      $("#btn-import-existing").classList.toggle("hidden", !fc.importable);
+    }
+
     if (doc) {
       const hasErr = (doc.checks || []).some((c) => c.status === "err");
       const hasWarn = (doc.checks || []).some((c) => c.status === "warn");
@@ -2536,14 +2543,7 @@
       const btn = e.currentTarget;
       btn.disabled = true;
       try {
-        const res = await S.request("/api/v1/config/import", {
-          method: "POST",
-          body: JSON.stringify({ kind: "auto", content })
-        });
-        S.data.state = res.state;
-        S.data.previewDae = "";
-        S.toast(res.summary || "导入成功");
-        renderCurrentPage();
+        await importConfig({ kind: "auto", content });
       } catch (err) {
         S.toast(err.message, "err");
         btn.disabled = false;
@@ -4412,7 +4412,38 @@
     }
   }
 
+  async function importConfig(body) {
+    const res = await S.request("/api/v1/config/import", { method: "POST", body: JSON.stringify(body) });
+    S.data.state = res.state;
+    S.data.previewDae = "";
+    if (S.data.foreignConfig && body.kind === "existing") S.data.foreignConfig.importable = false;
+    S.toast(res.summary || "导入成功");
+    renderCurrentPage();
+    let failed = 0;
+    for (const id of res.addedSubIds || []) {
+      try {
+        const ref = await S.request("/api/v1/subs/refresh", { method: "POST", body: JSON.stringify({ id }) });
+        S.data.state = ref.state;
+      } catch {
+        failed++;
+      }
+    }
+    if (failed) S.toast(`${failed} 个订阅更新失败，请到「节点」页查看`, "warn");
+    if (res.addedSubIds?.length) renderCurrentPage();
+  }
+
   function bindGlobalEvents() {
+    $("#btn-import-existing")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await importConfig({ kind: "existing" });
+      } catch (err) {
+        S.toast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
     $$(".nav-item, .mobile-tab").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
     $("#btn-theme")?.addEventListener("click", () => S.cycleTheme());
     $("#btn-cmdk")?.addEventListener("click", openCmdK);

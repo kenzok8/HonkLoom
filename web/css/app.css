@@ -1444,6 +1444,9 @@ input:focus, select:focus, textarea:focus {
   font-size: 13px;
 }
 .rollback-info { display: flex; align-items: center; gap: 10px; }
+#foreign-banner { width: calc(100% - 68px); max-width: 1172px; }
+#foreign-banner .status-dot, #foreign-banner .btn { flex-shrink: 0; }
+#foreign-text { overflow-wrap: anywhere; }
 
 /* Doctor 3x2 Soft Grid & Logs */
 .doctor-grid {
@@ -2195,6 +2198,7 @@ html[data-theme="dark"] .flow-node-rect {
   .sidebar { display: none; }
   .workspace { margin-left: 0; padding-bottom: 68px; }
   .page-root { padding: 20px 16px 72px; }
+  #foreign-banner { width: calc(100% - 32px); }
   .node-grid, .form-grid, .doctor-grid, .own-node-grid, .traffic-rank-grid, .update-grid { grid-template-columns: 1fr; }
   .segmented { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   .segmented::-webkit-scrollbar { display: none; }
