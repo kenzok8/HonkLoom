@@ -144,7 +144,7 @@ func fetchGeoToFile(ctx context.Context, rawURL, tmp string) (int64, error) {
 	}
 	n, err := tryFetch(rawURL)
 	if err != nil && strings.HasPrefix(rawURL, "https://github.com/") {
-		n, err = tryFetch("https://ghfast.top/" + rawURL)
+		n, err = tryFetch("https://gh-proxy.com/" + rawURL)
 	}
 	return n, err
 }

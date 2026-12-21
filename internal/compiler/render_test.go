@@ -313,3 +313,38 @@ func TestRenderGeositeServiceCustomRulesHonkAndDAE(t *testing.T) {
 		t.Fatalf("missing geosite rules in dae config:\n%s", daeOut.ConfigDAE)
 	}
 }
+
+func TestRenderDirectFallbackKeepsOverseasDNSProxied(t *testing.T) {
+	st := model.DefaultState()
+	st.Nodes = []model.Node{{ID: "n1", Tag: "hk1", Name: "HK 01", Protocol: "vless", URI: "vless://1111@1.1.1.1:443#HK", Region: "HK", Enabled: true}}
+	st.Routing.Fallback = "direct"
+	st.Routing.CustomRules = []model.CustomRule{{ID: "c1", Enabled: true, Match: "domain", Value: "example.com", Outbound: "removed_group"}}
+
+	honk := Render(st, 2027).ConfigDAE
+	for _, want := range []string{"    fallback: direct\n", "-> proxy\n        local:", "domain(example.com) -> proxy"} {
+		if !strings.Contains(honk, want) {
+			t.Fatalf("honk output missing %q:\n%s", want, honk)
+		}
+	}
+
+	dae := func(mode string) string {
+		return RenderWithOptions(st, RenderOptions{Engine: model.EngineDAE, PanelPort: 2027, Mode: mode}).ConfigDAE
+	}
+	rule := dae("rule")
+	for _, want := range []string{"    fallback: direct\n", "    domain(full: dns.google) -> proxy\n", "domain(example.com) -> proxy"} {
+		if !strings.Contains(rule, want) {
+			t.Fatalf("dae output missing %q:\n%s", want, rule)
+		}
+	}
+	if global := dae("global"); !strings.Contains(global, "    fallback: proxy\n") {
+		t.Fatalf("global mode must stay proxied:\n%s", global)
+	}
+	st.DNS.OverseasUpstream = "tcp+udp://8.8.8.8:53"
+	if ipRule := dae("rule"); !strings.Contains(ipRule, "    dip(8.8.8.8) -> proxy\n") {
+		t.Fatalf("IP upstream must stay proxied:\n%s", ipRule)
+	}
+	st.Routing.Fallback = "proxy"
+	if normal := dae("rule"); strings.Contains(normal, "dip(8.8.8.8) -> proxy") {
+		t.Fatalf("extra DNS rule must only appear with a direct fallback:\n%s", normal)
+	}
+}

@@ -1468,7 +1468,26 @@
     if (r.mediaSplit) {
       pushProxyChain("sc-media", "国际流媒体", "Netflix · YouTube · Disney+", r.mediaGroup || "streaming", "流媒体");
     }
-    pushProxyChain("sc-fallback", "默认海外流量", "全局规则兜底出口", r.fallback || "proxy", "兜底");
+    if (r.fallback === "direct") {
+      chains.push({
+        id: "sc-fallback",
+        label: "其余流量",
+        sub: "未命中规则时直连",
+        ruleBadge: "兜底",
+        kind: "direct",
+        groupId: "grp:DIRECT",
+        groupTitle: "DIRECT",
+        groupSub: "原生直连策略",
+        groupIndex: -1,
+        exitId: "exit:wan-direct",
+        exitTitle: "本地宽带直连",
+        exitSub: `WAN · ${st.global?.wanInterface || "auto"}`,
+        exitRegion: "",
+        exitPill: "DIRECT"
+      });
+    } else {
+      pushProxyChain("sc-fallback", "默认海外流量", "全局规则兜底出口", r.fallback || "proxy", "兜底");
+    }
     if (r.chinaDirect || r.privateDirect) {
       chains.push({
         id: "sc-direct",
@@ -1921,10 +1940,10 @@
         <div class="list-row">
           <div class="row-main">
             <div class="row-title">默认兜底出口</div>
-            <div class="row-sub">未命中以上任何规则的海外流量将走此策略组（始终位于最末）</div>
+            <div class="row-sub">未命中以上规则的流量走这里；选「直连」后，没有规则的海外网站可能打不开</div>
           </div>
           <div class="row-right">
-            <select id="rt-fallback" class="inline-select">${groupOpts(r.fallback)}</select>
+            <select id="rt-fallback" class="inline-select"><option value="direct" ${r.fallback === "direct" ? "selected" : ""}>直连</option>${groupOpts(r.fallback)}</select>
           </div>
         </div>
       </div>
