@@ -151,6 +151,7 @@ window.HonkStore = (() => {
     data.state = res.state;
     data.runtime = res.runtime;
     data.doctor = res.doctor;
+    data.foreignConfig = res.foreignConfig || null;
     if (!data.overviewGroupId && res.state?.groups?.length) {
       data.overviewGroupId = res.state.groups[0].id;
     }
@@ -162,6 +163,7 @@ window.HonkStore = (() => {
     if (!data.auth.authenticated) return;
     const res = await request("/api/v1/bootstrap");
     data.runtime = res.runtime;
+    data.foreignConfig = res.foreignConfig || null;
     if (!data.dirty && data.editingGroupIndex < 0 && !data.editingScenarioId && !document.getElementById("active-modal")) {
       data.state = res.state;
       data.doctor = res.doctor;
@@ -192,10 +194,21 @@ window.HonkStore = (() => {
   async function saveAndApply(reason = "面板保存并应用") {
     await saveState();
     const guardSec = Number(data.state?.global?.deadmanRollbackSeconds || 0);
-    const res = await request("/api/v1/apply", {
+    const apply = (overwriteForeign) => request("/api/v1/apply", {
       method: "POST",
-      body: JSON.stringify({ reason, guardSeconds: guardSec })
+      body: JSON.stringify({ reason, guardSeconds: guardSec, overwriteForeign })
     });
+    let res;
+    try {
+      res = await apply(false);
+    } catch (e) {
+      if (e.payload?.code !== "foreign_config") throw e;
+      if (!window.confirm(`${e.payload.path} 不是 HonkLoom 生成的，应用后会被替换。\n原文件会先备份到同目录的 backup 文件夹。\n\n继续吗？`)) {
+        throw new Error("已取消，面板设置已保存，配置文件没有改动");
+      }
+      res = await apply(true);
+    }
+    data.foreignConfig = null;
     data.state = res.state;
     data.runtime = res.runtime;
     data.previewDae = "";
