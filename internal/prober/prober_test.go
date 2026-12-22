@@ -2,13 +2,40 @@ package prober
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"honkloom/internal/model"
 )
+
+// TestMain answers the re-executed helper with its own process name instead of real probes.
+func TestMain(m *testing.M) {
+	if os.Args[0] == HelperName {
+		comm, _ := os.ReadFile("/proc/self/comm")
+		sites := make([]SiteCheck, len(connectivityTargets))
+		for i := range sites {
+			sites[i] = SiteCheck{ID: os.Args[0], Name: strings.TrimSpace(string(comm))}
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(sites)
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func TestCheckConnectivityUsesHelperProcess(t *testing.T) {
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("requires procfs")
+	}
+	for _, s := range CheckConnectivity(context.Background(), false) {
+		if s.ID != HelperName || strings.Contains(s.Name, "honkloom") {
+			t.Fatalf("probe ran as argv0=%q comm=%q", s.ID, s.Name)
+		}
+	}
+}
 
 func TestProbeNodesViaHonkClashAndDAENative(t *testing.T) {
 	// 1. Honk Clash API mock

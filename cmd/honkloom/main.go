@@ -14,9 +14,17 @@ import (
 	"honkloom"
 	"honkloom/internal/api"
 	"honkloom/internal/daemon"
+	"honkloom/internal/prober"
 )
 
 func main() {
+	if os.Args[0] == prober.HelperName {
+		if err := prober.RunHelper(os.Stdout); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+
 	listen := flag.String("listen", "0.0.0.0:2027", "HTTP listen address (default :2027)")
 	dataDir := flag.String("data", "/etc/honkloom", "Persistent state directory")
 	engine := flag.String("engine", "auto", "Proxy core engine: auto, honk, or dae")

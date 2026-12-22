@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -358,21 +360,25 @@ func ProbeNodes(ctx context.Context, nodes []model.Node, concurrency int) []mode
 	return out
 }
 
-func CheckConnectivity(ctx context.Context, mock bool) []SiteCheck {
-	targets := []struct {
-		ID   string
-		Name string
-		URL  string
-	}{
-		{"bytedance", "字节跳动", "https://www.bytedance.com"},
-		{"cloudflare", "Cloudflare", "https://cp.cloudflare.com/generate_204"},
-		{"youtube", "YouTube", "https://www.youtube.com/generate_204"},
-		{"claude", "Claude", "https://api.anthropic.com"},
-	}
+// HelperName is the argv[0] of the connectivity helper; it must not match any pname rule.
+const HelperName = "hl-probe"
 
-	now := time.Now().UTC().Format(time.RFC3339)
-	results := make([]SiteCheck, len(targets))
+var connectivityTargets = []struct {
+	ID   string
+	Name string
+	URL  string
+}{
+	{"bytedance", "字节跳动", "https://www.bytedance.com"},
+	{"cloudflare", "Cloudflare", "https://cp.cloudflare.com/generate_204"},
+	{"youtube", "YouTube", "https://www.youtube.com/generate_204"},
+	{"claude", "Claude", "https://api.anthropic.com"},
+}
+
+func CheckConnectivity(ctx context.Context, mock bool) []SiteCheck {
+	targets := connectivityTargets
 	if mock {
+		now := time.Now().UTC().Format(time.RFC3339)
+		results := make([]SiteCheck, len(targets))
 		mockMs := []int64{18, 54, 86, 132}
 		for i, t := range targets {
 			results[i] = SiteCheck{
@@ -383,6 +389,35 @@ func CheckConnectivity(ctx context.Context, mock bool) []SiteCheck {
 		return results
 	}
 
+	if sites, err := checkConnectivityViaHelper(ctx); err == nil && len(sites) == len(targets) {
+		return sites
+	}
+	return checkSites(ctx)
+}
+
+// checkConnectivityViaHelper re-executes the panel under another process name:
+// pname(honkloom) is pinned to direct(must), so in-process probes never reach the proxy.
+func checkConnectivityViaHelper(ctx context.Context) ([]SiteCheck, error) {
+	cmd := exec.CommandContext(ctx, "/proc/self/exe")
+	cmd.Args = []string{HelperName}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var sites []SiteCheck
+	err = json.Unmarshal(out, &sites)
+	return sites, err
+}
+
+// RunHelper serves the re-executed process and prints the results as JSON.
+func RunHelper(w io.Writer) error {
+	return json.NewEncoder(w).Encode(checkSites(context.Background()))
+}
+
+func checkSites(ctx context.Context) []SiteCheck {
+	now := time.Now().UTC().Format(time.RFC3339)
+	targets := connectivityTargets
+	results := make([]SiteCheck, len(targets))
 	client := &http.Client{Timeout: 3 * time.Second}
 	var wg sync.WaitGroup
 	for i, t := range targets {
